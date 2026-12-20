@@ -4,6 +4,7 @@
 //!   sink replay   re-read a time range into replays/<id>/ without touching the live group
 
 mod batch;
+mod emf;
 mod kafka;
 mod pipeline;
 mod storage;
@@ -75,6 +76,9 @@ struct Common {
     /// lake (whose offsets both start at 0) can never overwrite each other's files. [a-z0-9-] only.
     #[arg(long, env = "SOURCE_ID", default_value = "local", value_parser = parse_source_id)]
     source_id: String,
+    /// Also print a CloudWatch Embedded Metric Format line every 10 s (enabled on ECS).
+    #[arg(long, env = "EMF_METRICS", default_value_t = false)]
+    emf_metrics: bool,
 }
 
 #[derive(Args, Debug)]
@@ -137,22 +141,28 @@ async fn main() -> Result<()> {
         Cmd::Run(a) => &a.common,
         Cmd::Replay(a) => &a.common,
     };
-    PrometheusBuilder::new()
+    // Same as PrometheusBuilder::install(), but keeps a handle so the EMF reporter can read the
+    // current values too.
+    let (recorder, exporter) = PrometheusBuilder::new()
         .with_http_listener(common.metrics_addr)
         .set_buckets_for_metric(
             Matcher::Full("telemetry_flush_seconds".into()),
             &[0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0],
         )?
-        .install()
+        .build()
         .context("starting Prometheus endpoint")?;
+    let metrics_handle = recorder.handle();
+    metrics::set_global_recorder(recorder).context("installing metrics recorder")?;
+    tokio::spawn(exporter);
+    let emf = common.emf_metrics.then(|| emf::Emf::new(metrics_handle, &common.source_id));
 
     match cli.cmd {
-        Cmd::Run(a) => run(a).await,
+        Cmd::Run(a) => run(a, emf).await,
         Cmd::Replay(a) => replay(a).await,
     }
 }
 
-async fn run(a: RunArgs) -> Result<()> {
+async fn run(a: RunArgs, mut emf: Option<emf::Emf>) -> Result<()> {
     let c = &a.common;
     let (store, prefix) = storage::open(&c.output_url)?;
     let parts = SharedPartitions::default();
@@ -190,6 +200,8 @@ async fn run(a: RunArgs) -> Result<()> {
             _ = report_tick.tick() => {
                 pipe.log_stats();
                 report_lag(consumer.clone(), c.topic.clone());
+                // Lag is refreshed in the background, so this line carries the previous tick's lag.
+                if let Some(e) = emf.as_mut() { e.report(); }
             }
             msg = consumer.recv() => match msg {
                 Ok(m) => pipe.on_message(m.partition(), m.offset(), m.timestamp().to_millis(), m.key(), m.payload()),
@@ -207,6 +219,7 @@ async fn run(a: RunArgs) -> Result<()> {
     let timeout = Duration::from_secs(a.drain_timeout_secs);
     drain(&mut pipe, &mut done_rx, timeout, |commits| commit(&consumer, &c.topic, commits, CommitMode::Sync)).await?;
     pipe.log_stats();
+    if let Some(e) = emf.as_mut() { e.report(); }
     info!("sink stopped cleanly");
     Ok(())
 }

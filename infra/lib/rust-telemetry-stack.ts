@@ -4,6 +4,7 @@ import { Construct } from 'constructs';
 import { Analytics } from './analytics';
 import { Catalog } from './catalog';
 import { Lake } from './lake';
+import { Monitoring } from './monitoring';
 import { APP_SOURCE_DIR, Runtime } from './runtime';
 import { SinkIdentity } from './sink-identity';
 
@@ -21,6 +22,7 @@ export interface RustTelemetryStackProps extends StackProps {
  *   Analytics     Athena workgroup with a scan limit + saved example queries
  *   SinkIdentity  IAM role the sink runs as: PutObject on three prefixes, nothing else
  *   Runtime       VPC + ECS Fargate: Kafka, simulator, sink (desiredCount 0; deploy/fleet.ps1 up/down)
+ *   Monitoring    CloudWatch dashboard, lag + upload-retry alarms, SNS e-mail (address read from SSM)
  */
 export class RustTelemetryStack extends Stack {
   constructor(scope: Construct, id: string, props: RustTelemetryStackProps) {
@@ -40,6 +42,15 @@ export class RustTelemetryStack extends Stack {
       appSourceDir: APP_SOURCE_DIR,
     });
 
+    const monitoring = new Monitoring(this, 'Monitoring', {
+      cluster: runtime.cluster,
+      sinkLogGroup: runtime.sinkLogGroup,
+      alarmEmailParameter: '/rust-telemetry/alarm-email',
+    });
+
+    new CfnOutput(this, 'DashboardUrl', {
+      value: `https://${this.region}.console.aws.amazon.com/cloudwatch/home?region=${this.region}#dashboards/dashboard/${monitoring.dashboard.dashboardName}`,
+    });
     new CfnOutput(this, 'EcsCluster', { value: runtime.cluster.clusterName });
     new CfnOutput(this, 'LakeBucketName', { value: lake.bucket.bucketName });
     new CfnOutput(this, 'SinkOutputUrl', { value: `s3://${lake.bucket.bucketName}` });

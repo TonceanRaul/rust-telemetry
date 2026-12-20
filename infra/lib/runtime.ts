@@ -31,6 +31,8 @@ const KAFKA_BOOTSTRAP = `kafka.${NAMESPACE}:9092`;
  */
 export class Runtime extends Construct {
   public readonly cluster: ecs.Cluster;
+  /** Sink logs, which also carry the EMF metric lines (see crates/sink/src/emf.rs). */
+  public readonly sinkLogGroup: logs.ILogGroup;
 
   constructor(scope: Construct, id: string, props: RuntimeProps) {
     super(scope, id);
@@ -140,6 +142,7 @@ export class Runtime extends Construct {
     });
 
     // ---------- Sink ----------
+    this.sinkLogGroup = logGroup('Sink');
     const sinkTask = new ecs.FargateTaskDefinition(this, 'SinkTask', {
       cpu: 512,
       memoryLimitMiB: 1024,
@@ -160,10 +163,11 @@ export class Runtime extends Construct {
         MAX_BATCH_AGE_SECS: '60',
         LOG_FORMAT: 'json',
         RUST_LOG: 'info',
+        EMF_METRICS: 'true', // one CloudWatch metrics line every 10 s (namespace RustTelemetry)
       },
       // Time for the graceful drain (seal, upload, commit) after SIGTERM; must exceed DRAIN_TIMEOUT_SECS.
       stopTimeout: Duration.seconds(60),
-      logging: ecs.LogDrivers.awsLogs({ streamPrefix: 'sink', logGroup: logGroup('Sink') }),
+      logging: ecs.LogDrivers.awsLogs({ streamPrefix: 'sink', logGroup: this.sinkLogGroup }),
     });
     new ecs.FargateService(this, 'SinkService', {
       cluster: this.cluster,
