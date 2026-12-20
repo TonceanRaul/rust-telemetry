@@ -1,0 +1,27 @@
+[package]
+name = "sink"
+description = "Kafka consumer that batches telemetry into Parquet on object storage, at-least-once"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+telemetry-model = { path = "../telemetry-model" }
+anyhow.workspace = true
+chrono.workspace = true
+clap.workspace = true
+rdkafka.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+arrow-array = "56"
+arrow-schema = "56"
+parquet = { version = "56", default-features = false, features = ["arrow", "zstd"] }
+object_store = { version = "0.12", features = ["aws"] }
+url = "2"
+metrics = "0.24"
+metrics-exporter-prometheus = "0.17"
+
+[dev-dependencies]
+bytes = "1"

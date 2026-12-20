@@ -1,0 +1,49 @@
+import * as path from 'node:path';
+import { CfnOutput, Stack, StackProps } from 'aws-cdk-lib';
+import { Construct } from 'constructs';
+import { Analytics } from './analytics';
+import { Catalog } from './catalog';
+import { Lake } from './lake';
+import { APP_SOURCE_DIR, Runtime } from './runtime';
+import { SinkIdentity } from './sink-identity';
+
+export interface RustTelemetryStackProps extends StackProps {
+  readonly humanRoleArn: string;
+  readonly retainData: boolean;
+}
+
+/**
+ * Everything the pipeline needs in AWS, except the account-level budget (kept manual on purpose,
+ * so it survives `cdk destroy`).
+ *
+ *   Lake          S3 bucket: private, encrypted, TLS-only, versioned, lifecycle rules
+ *   Catalog       Glue database + tables with partition projection
+ *   Analytics     Athena workgroup with a scan limit + saved example queries
+ *   SinkIdentity  IAM role the sink runs as: PutObject on three prefixes, nothing else
+ *   Runtime       VPC + ECS Fargate: Kafka, simulator, sink (desiredCount 0; deploy/fleet.ps1 up/down)
+ */
+export class RustTelemetryStack extends Stack {
+  constructor(scope: Construct, id: string, props: RustTelemetryStackProps) {
+    super(scope, id, props);
+
+    const lake = new Lake(this, 'Lake', { retainData: props.retainData });
+    new Catalog(this, 'Catalog', { bucket: lake.bucket });
+    const analytics = new Analytics(this, 'Analytics', {
+      database: Catalog.DATABASE,
+      queriesFile: path.join(__dirname, '..', '..', 'deploy', 'athena', '02-example-queries.sql'),
+    });
+    const sink = new SinkIdentity(this, 'Sink', { bucket: lake.bucket, humanRoleArn: props.humanRoleArn });
+
+    const runtime = new Runtime(this, 'Runtime', {
+      bucket: lake.bucket,
+      sinkRole: sink.role,
+      appSourceDir: APP_SOURCE_DIR,
+    });
+
+    new CfnOutput(this, 'EcsCluster', { value: runtime.cluster.clusterName });
+    new CfnOutput(this, 'LakeBucketName', { value: lake.bucket.bucketName });
+    new CfnOutput(this, 'SinkOutputUrl', { value: `s3://${lake.bucket.bucketName}` });
+    new CfnOutput(this, 'SinkRoleArn', { value: sink.role.roleArn });
+    new CfnOutput(this, 'AthenaWorkgroup', { value: analytics.workgroupName });
+  }
+}

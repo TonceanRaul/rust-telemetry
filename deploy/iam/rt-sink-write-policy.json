@@ -1,0 +1,15 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "WriteLakeObjectsOnly",
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": [
+        "arn:aws:s3:::rust-telemetry-lake-<ACCOUNT_ID>/vehicles/*",
+        "arn:aws:s3:::rust-telemetry-lake-<ACCOUNT_ID>/errors/*",
+        "arn:aws:s3:::rust-telemetry-lake-<ACCOUNT_ID>/replays/*"
+      ]
+    }
+  ]
+}

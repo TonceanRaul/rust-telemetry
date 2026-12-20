@@ -1,0 +1,10 @@
+/target
+/data
+# Editor/extension tooling (machine-specific, not part of the project)
+/.github/modernize/
+.vscode/
+.idea/
+# Local secrets and env files
+.env
+.env.*
+*.pem

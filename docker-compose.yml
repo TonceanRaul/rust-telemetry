@@ -1,0 +1,79 @@
+# Local stack: Kafka (KRaft, no ZooKeeper) + simulator + sink writing Parquet to ./data/lake
+# Host ports are 19xxx so this can run next to QuickBite (which uses 9092).
+name: rust-telemetry
+
+x-app: &app
+  build: .
+  image: rust-telemetry:dev
+
+services:
+  kafka:
+    image: confluentinc/cp-kafka:7.6.1
+    container_name: rt-kafka
+    ports:
+      - "19092:19092"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:29093
+      KAFKA_LISTENERS: PLAINTEXT://kafka:29092,CONTROLLER://kafka:29093,PLAINTEXT_HOST://0.0.0.0:19092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:19092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      CLUSTER_ID: "UnVzdFRlbGVtZXRyeTAxMg"
+    healthcheck:
+      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:19092"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # Topics are created explicitly (as IaC would on MSK): 6 partitions = up to 6 parallel sinks.
+  kafka-init:
+    image: confluentinc/cp-kafka:7.6.1
+    depends_on:
+      kafka: { condition: service_healthy }
+    entrypoint: ["bash", "-c"]
+    command:
+      - >
+        kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists
+        --topic telemetry.vehicles --partitions 6 --replication-factor 1
+        --config retention.ms=604800000
+
+  simulator:
+    <<: *app
+    command: ["simulator"]
+    depends_on:
+      kafka-init: { condition: service_completed_successfully }
+    environment:
+      KAFKA_BROKERS: kafka:29092
+      VEHICLES: "500"
+      RATE: "1000"
+      MALFORMED_PCT: "0.2"
+      LATE_PCT: "1"
+      DUPLICATE_PCT: "0.5"
+      BURST_EVERY_SECS: "0"
+    restart: unless-stopped
+
+  sink:
+    <<: *app
+    command: ["sink", "run"]
+    depends_on:
+      kafka-init: { condition: service_completed_successfully }
+    environment:
+      KAFKA_BROKERS: kafka:29092
+      OUTPUT_URL: file:///data/lake
+      MAX_BATCH_AGE_SECS: "30"
+      RUST_LOG: info
+    volumes:
+      - ./data/lake:/data/lake
+    # A port range so `docker compose up --scale sink=3` works (one metrics port per replica).
+    ports:
+      - "19100-19105:9100"
+    stop_grace_period: 45s
+    restart: unless-stopped

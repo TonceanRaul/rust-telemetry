@@ -1,0 +1,167 @@
+# Rust Telemetry Pipeline
+
+A Kafka consumer written in Rust that batches vehicle telemetry into **Parquet** and writes it to
+**object storage** (a local folder or Amazon S3), partitioned by event time. It provides
+**backpressure**, **at-least-once delivery** (effectively exactly-once at the file level) and
+**replay** from Kafka offsets.
+
+```mermaid
+flowchart LR
+    SIM["simulator<br/>500 scooters<br/>+ fault injection"] -->|JSON, key=vehicle_id| K[("Kafka<br/>telemetry.vehicles<br/>6 partitions")]
+    K --> SINK
+    subgraph SINK["sink (Rust)"]
+        direction LR
+        B["per-partition<br/>batches"] --> Q["sealed queue<br/>(bounded)"] --> U["uploads<br/>(N in flight)"]
+    end
+    U -->|Parquet + zstd| S3[("s3://…/vehicles/dt=…/hour=…/<br/>s3://…/errors/dt=…/")]
+    U -. "commit offsets only after<br/>a durable write, in order" .-> K
+    S3 --> Q2["Athena / DuckDB / Spark"]
+```
+
+## What it guarantees and how
+
+| Property | Mechanism |
+|---|---|
+| **No data loss** (at-least-once) | Auto-commit is off. Offsets are committed **only after** every batch up to that offset is written. Uploads may finish out of order; the commit never skips an unfinished batch ([pipeline.rs](crates/sink/src/pipeline.rs)) |
+| **No duplicate files after a crash** | Each file is named after its Kafka offset range (`p003-<first>-<last>.parquet`). Re-processing after a crash **overwrites** the same object instead of adding a copy |
+| **Bounded memory and backpressure** | At most `MAX_INFLIGHT_UPLOADS` uploads and `MAX_SEALED_BATCHES` waiting batches. When the queue is full the consumer **pauses** its partitions but keeps polling, so the group doesn't kick it out (blocking instead would trigger `max.poll.interval.ms`) |
+| **Safe rebalances** | On revoke, the rebalance callback synchronously drops uncommitted state; the new owner re-reads it. Each partition assignment has an *epoch*, so uploads from a stale epoch are never committed ([kafka.rs](crates/sink/src/kafka.rs)) |
+| **Poison messages don't stall a partition** | Invalid JSON, out-of-range values or an unknown `schema_version` go to `errors/…jsonl` together with the raw bytes and the reason, committed in the same cycle |
+| **Correct time partitions** | `dt=`/`hour=` come from **event time**, so late events land in the hour they happened |
+| **Replay** | `sink replay --from … --to …` maps timestamps to offsets (`offsets_for_times`) and re-reads into `replays/<id>/` with `assign()`, never touching the live group's offsets |
+| **Graceful shutdown** | On SIGTERM: seal everything, finish uploads, commit synchronously, exit |
+
+## Verified results (local run, 6 partitions, 1,000 events/s)
+
+- **Crash test.** The sink was `SIGKILL`ed mid-stream and restarted. It then re-read about 33k uncommitted records and caught up in roughly 4 s. **Every one of 129,419 offsets** across all 6 partitions is present in storage **exactly once** (no gaps, no overlaps).
+- **Faults are routed, not dropped.** Malformed events land in `errors/` and late events land in earlier hour partitions. The simulator's intentional duplicates are visible (`count(*)` vs `count(distinct event_id)`) and can be removed with `event_id`.
+- **Replay.** One minute of history (57,777 offsets) was re-processed into `replays/demo-1min/`: 57,657 valid rows and 120 errors, which accounts for every offset.
+
+## Run it locally
+
+Requirements: Docker. No local Rust toolchain is needed, because everything builds in a Linux container.
+
+```bash
+docker compose up -d --build          # Kafka + topic + simulator + sink
+docker compose logs -f sink           # progress every 10 s
+# Output appears under ./data/lake after MAX_BATCH_AGE_SECS (30 s locally)
+curl localhost:19100/metrics          # Prometheus metrics
+docker compose down                   # stop (add -v to also wipe Kafka data)
+```
+
+Query the output with [DuckDB](https://duckdb.org):
+
+```sql
+SELECT status, count(*), avg(speed_kmh), avg(battery_pct)
+FROM read_parquet('data/lake/vehicles/**/*.parquet', hive_partitioning = true)
+GROUP BY ALL;
+```
+
+### Demos
+
+```bash
+# Crash safety: kill without warning, restart, then check every offset is stored
+docker compose kill -s SIGKILL sink && docker compose start sink
+
+# Scale out: 3 sinks share the 6 partitions (watch the rebalance in the logs)
+docker compose up -d --scale sink=3
+
+# Traffic burst: 10x the rate for 10 s every 60 s
+BURST_EVERY_SECS=60 docker compose up -d simulator   # or edit docker-compose.yml
+
+# Replay a time window into replays/<id>/
+docker compose run --rm --no-deps sink sink replay --from 2026-12-20T16:27:00Z --to 2026-12-20T16:28:00Z --id demo
+```
+
+## Configuration (env vars)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `KAFKA_BROKERS` | `localhost:19092` | Bootstrap servers |
+| `TOPIC` | `telemetry.vehicles` | Source topic |
+| `OUTPUT_URL` | `file:///data/lake` | `file://…`, `s3://bucket/prefix` or `memory://` |
+| `GROUP_ID` | `telemetry-sink` | Consumer group (`run` mode) |
+| `MAX_BATCH_RECORDS` / `MAX_BATCH_BYTES` / `MAX_BATCH_AGE_SECS` | 50000 / 32 MiB / 60 | A batch is sealed when **any** limit is reached |
+| `MAX_INFLIGHT_UPLOADS` | 4 | Concurrent uploads |
+| `MAX_SEALED_BATCHES` | 4 | Waiting batches before consumption pauses |
+| `METRICS_ADDR` | `0.0.0.0:9100` | Prometheus endpoint |
+| `LOG_FORMAT` | text | `json` for structured logs (CloudWatch) |
+
+Simulator: `VEHICLES`, `RATE`, `BURST_EVERY_SECS`, `BURST_SECS`, `BURST_MULTIPLIER`, `MALFORMED_PCT`, `LATE_PCT`, `DUPLICATE_PCT`, `MAX_EVENTS`.
+
+## Metrics
+
+`telemetry_records_total{result}`, `telemetry_rows_written_total{kind}`, `telemetry_files_written_total`,
+`telemetry_bytes_written_total`, `telemetry_flush_seconds` (histogram), `telemetry_inflight_uploads`,
+`telemetry_sealed_batches`, `telemetry_consumer_paused`, `telemetry_backpressure_pauses_total`,
+`telemetry_consumer_lag{partition}` / `telemetry_consumer_lag_total`, `telemetry_commits_total`,
+`telemetry_upload_retries_total`, `telemetry_partition_resets_total`, `telemetry_batches_discarded_total`.
+
+## Project layout
+
+```
+crates/
+  telemetry-model/   event schema + validation (shared contract)
+  simulator/         scooter fleet model, rate control, fault injection
+  sink/
+    pipeline.rs      batching, ordered commits, backpressure (Kafka-agnostic, unit-tested)
+    writer.rs        Arrow → Parquet (zstd), Hive-style paths, retrying uploads
+    kafka.rs         rebalance handling
+    storage.rs       file:// | s3:// | memory://
+    main.rs          run / replay modes, lag reporting, graceful shutdown
+```
+
+## Design decisions and trade-offs
+
+- **At-least-once, not exactly-once.** Kafka transactions don't cover S3, so exactly-once end to end would require a transactional table format (Iceberg). Deterministic file names already remove duplicates caused by the sink itself; duplicates sent by producers are removed by `event_id` downstream.
+- **Drop on revoke instead of flush on revoke.** This is simpler and always correct, at the cost of re-reading up to one batch window after a rebalance. Flushing on revoke within a deadline (with cooperative-sticky assignment) is the upgrade path.
+- **Partition by event time, not arrival time.** Queries by "when it happened" are correct. The cost is that late data can add small files to old partitions; a compaction job is the usual answer.
+- **Small-files trade-off.** Larger and older batches mean fewer, better files but higher latency and more memory. All three are configurable.
+
+## AWS (infrastructure as code)
+
+The AWS side is a CDK app in [infra/](infra/) (TypeScript, one stack, checked by **cdk-nag** on every synth):
+
+| Building block | What it creates |
+|---|---|
+| [Lake](infra/lib/lake.ts) | S3 bucket: Block Public Access, ACLs disabled, SSE-S3, **TLS-only (≥1.2) bucket policy**, versioning, lifecycle rules (errors 30 d, replays 14 d, vehicles → Glacier IR at 90 d, old versions 7 d). Retained on `cdk destroy` unless `-c retainData=false` |
+| [Catalog](infra/lib/catalog.ts) | Glue database `telemetry` with the tables `vehicles` (Parquet) and `errors` (JSON). **Partition projection**, so no crawler is needed |
+| [Analytics](infra/lib/analytics.ts) | Athena workgroup with enforced settings, a **1 GB per-query scan limit** and managed results; the [example queries](deploy/athena/02-example-queries.sql) are saved in it |
+| [SinkIdentity](infra/lib/sink-identity.ts) | Role `rt-sink`: **`s3:PutObject` on three prefixes only** (no read, list or delete). Trusted by one human role ARN and by ECS tasks of this account only (confused-deputy conditions); sessions last at most 1 hour |
+| [Runtime](infra/lib/runtime.ts) | VPC (2 AZs, public subnets, **no NAT gateway**, free S3 gateway endpoint), an ECS Fargate cluster and 3 services: **Kafka** (single KRaft broker, private DNS `kafka.telemetry.internal` via Cloud Map, plus a topic-init container), **simulator**, and **sink** (task role `rt-sink`). Kafka accepts connections only from the sink and simulator security groups; nothing accepts inbound internet traffic. Logs are kept 7 days |
+
+### Running it on AWS
+
+All services are deployed with **0 tasks**, so they cost nothing until started:
+
+```powershell
+./deploy/fleet.ps1 up       # Kafka first (waits for its health check), then sink + simulator
+./deploy/fleet.ps1 status
+./deploy/fleet.ps1 down     # simulator off, sink drains and commits on SIGTERM, then Kafka off
+```
+
+Cost-driven trade-offs, chosen on purpose:
+
+- **No NAT gateway** (about $35/month by itself). Tasks get public IPs only to pull images; security groups block all inbound traffic.
+- **Kafka on Fargate instead of MSK** (MSK needs at least 2 brokers, about $75+/month). Kafka's storage is ephemeral, so a restart empties the topic. That's acceptable here because the lake in S3 is the durable copy. MSK or a stateful broker on EBS would be the production choice.
+- **x86 instead of Graviton (ARM).** Cross-compiling librdkafka for ARM on a Windows PC means emulation; ARM images built in CI are the planned upgrade, at about 20% lower Fargate cost.
+
+```powershell
+cd infra; npm ci
+$env:AWS_PROFILE="rust-telemetry"
+npx cdk diff; npx cdk deploy
+../deploy/run-sink-s3.ps1     # run the local pipeline writing to S3 as rt-sink
+```
+
+Verified after deploy: CloudFormation drift **IN_SYNC**. As `rt-sink`, writing to an allowed prefix succeeds, while writing at the root, reading, listing and deleting are all **AccessDenied**.
+
+## Roadmap
+
+- [x] **AWS data lake**: S3, Glue, Athena and a least-privilege sink role, all in CDK with cdk-nag
+- [x] **ECS Fargate**: Kafka, simulator and sink in AWS (task role, so credentials refresh automatically)
+- [ ] CloudWatch dashboard and alarms on consumer lag (export the sink's Prometheus metrics as CloudWatch metrics)
+- [ ] Kafka on AWS (MSK Serverless with IAM auth, or self-managed on EC2 to save cost)
+- [ ] GitHub Actions CI (fmt, clippy, tests, image build, push to ECR via OIDC)
+- [ ] Integration tests with Testcontainers (real Kafka); a backpressure demo with a throttled store
+- [ ] Compaction job for small files; optional Apache Iceberg output
+- [ ] Upgrade to the latest rdkafka / arrow major versions

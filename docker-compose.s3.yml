@@ -1,0 +1,14 @@
+# Override: the sink writes to the S3 lake instead of ./data/lake.
+# Use via deploy/run-sink-s3.ps1, which supplies short-lived credentials for the rt-sink role.
+services:
+  sink:
+    environment:
+      OUTPUT_URL: s3://${LAKE_BUCKET:?run deploy/run-sink-s3.ps1}
+      GROUP_ID: telemetry-sink-s3
+      MAX_BATCH_AGE_SECS: "60"
+      LOG_FORMAT: text
+      AWS_REGION: eu-north-1
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:?run deploy/run-sink-s3.ps1 instead of docker compose directly}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:?run deploy/run-sink-s3.ps1}
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:?run deploy/run-sink-s3.ps1}
+    volumes: !reset []
