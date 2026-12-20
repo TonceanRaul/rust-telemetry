@@ -6,7 +6,11 @@ import { Catalog } from './catalog';
 import { Lake } from './lake';
 import { Monitoring } from './monitoring';
 import { APP_SOURCE_DIR, Runtime } from './runtime';
+
+/** Built web app; run `npm run build` in web/ before synth (CI does). */
+const WEB_DIST_DIR = path.join(__dirname, '..', '..', 'web', 'dist');
 import { SinkIdentity } from './sink-identity';
+import { Web } from './web';
 
 export interface RustTelemetryStackProps extends StackProps {
   readonly humanRoleArn: string;
@@ -23,6 +27,7 @@ export interface RustTelemetryStackProps extends StackProps {
  *   SinkIdentity  IAM role the sink runs as: PutObject on three prefixes, nothing else
  *   Runtime       VPC + ECS Fargate: Kafka, simulator, sink (desiredCount 0; deploy/fleet.ps1 up/down)
  *   Monitoring    CloudWatch dashboard, lag + upload-retry alarms, SNS e-mail (address read from SSM)
+ *   Web           Fleet Live web app: CloudFront + S3, API Gateway (VPC link to live-api, Lambda + Athena)
  */
 export class RustTelemetryStack extends Stack {
   /**
@@ -55,6 +60,18 @@ export class RustTelemetryStack extends Stack {
       sinkLogGroup: runtime.sinkLogGroup,
       alarmEmailParameter: '/rust-telemetry/alarm-email',
     });
+
+    const web = new Web(this, 'Web', {
+      vpc: runtime.vpc,
+      liveApiDiscovery: runtime.liveApiDiscovery,
+      liveApiSg: runtime.liveApiSg,
+      liveApiPort: Runtime.LIVE_API_PORT,
+      lakeBucket: lake.bucket,
+      athenaWorkgroup: analytics.workgroupName,
+      glueDatabase: Catalog.DATABASE,
+      siteDir: WEB_DIST_DIR,
+    });
+    new CfnOutput(this, 'SiteUrl', { value: `https://${web.distribution.distributionDomainName}` });
 
     new CfnOutput(this, 'DashboardUrl', {
       value: `https://${this.region}.console.aws.amazon.com/cloudwatch/home?region=${this.region}#dashboards/dashboard/${monitoring.dashboard.dashboardName}`,

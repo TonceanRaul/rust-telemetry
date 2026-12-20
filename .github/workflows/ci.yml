@@ -34,7 +34,7 @@ jobs:
       - run: cargo test --workspace --locked
 
   infra:
-    name: Infra (typecheck, synth, cdk-nag)
+    name: Infra + web (typecheck, build, synth, cdk-nag)
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -45,7 +45,12 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: infra/package-lock.json
+          cache-dependency-path: |
+            infra/package-lock.json
+            web/package-lock.json
+      - name: Build web app (typecheck + bundle; deployed from web/dist)
+        working-directory: web
+        run: npm ci && npm run build
       - run: npm ci
       - run: npx tsc --noEmit
       # No AWS credentials here (pull requests must not get any): synth with a placeholder account.
@@ -74,7 +79,12 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: infra/package-lock.json
+          cache-dependency-path: |
+            infra/package-lock.json
+            web/package-lock.json
+      - name: Build web app
+        working-directory: web
+        run: npm ci && npm run build
       - run: npm ci
       - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:

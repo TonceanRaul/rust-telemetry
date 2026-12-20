@@ -4,11 +4,11 @@
 
 .DESCRIPTION
   The services are deployed with desiredCount 0, so they cost nothing until started.
-    up      start Kafka, wait until it is healthy (topic created), then start sink + simulator
-    down    stop the simulator, let the sink drain and commit, then stop the sink and Kafka
+    up      start Kafka, wait until it is healthy (topic created), then sink, simulator and live-api
+    down    stop the simulator and live-api, let the sink drain and commit, then stop the sink and Kafka
     status  show desired/running tasks per service
 
-  Running cost is roughly USD 0.07/hour. Always run "down" when you are finished.
+  Running cost is roughly USD 0.08/hour. Always run "down" when you are finished.
 
 .EXAMPLE
   ./deploy/fleet.ps1 up
@@ -36,7 +36,7 @@ function Wait-Stable([string[]]$Services) {
 }
 
 function Show-Status {
-    aws ecs describe-services --cluster $Cluster --services kafka sink simulator `
+    aws ecs describe-services --cluster $Cluster --services kafka sink simulator live-api `
         --query "services[].{service:serviceName,desired:desiredCount,running:runningCount,pending:pendingCount,rollout:deployments[0].rolloutState}" `
         --output table
 }
@@ -46,18 +46,20 @@ switch ($Action) {
         Write-Host "Starting Kafka..."
         Set-Count kafka 1
         Wait-Stable @("kafka")   # stable = task running AND broker health check passing
-        Write-Host "Starting sink and simulator..."
+        Write-Host "Starting sink, simulator and live-api (web map backend)..."
         Set-Count sink 1
         Set-Count simulator 1
-        Wait-Stable @("sink", "simulator")
+        Set-Count live-api 1
+        Wait-Stable @("sink", "simulator", "live-api")
         Show-Status
-        Write-Host "Running (~USD 0.07/hour). Data appears in S3 about a minute after start. Stop with: ./deploy/fleet.ps1 down" -ForegroundColor Yellow
+        Write-Host "Running (~USD 0.08/hour). Live map: SiteUrl output of the stack. Data appears in S3 about a minute after start. Stop with: ./deploy/fleet.ps1 down" -ForegroundColor Yellow
     }
     "down" {
-        Write-Host "Stopping simulator, then sink (it drains and commits on SIGTERM), then Kafka..."
+        Write-Host "Stopping simulator and live-api, then sink (it drains and commits on SIGTERM), then Kafka..."
         Set-Count simulator 0
+        Set-Count live-api 0
         Set-Count sink 0
-        Wait-Stable @("simulator", "sink")
+        Wait-Stable @("simulator", "live-api", "sink")
         Set-Count kafka 0
         Wait-Stable @("kafka")
         Show-Status

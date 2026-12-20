@@ -33,6 +33,11 @@ export class Runtime extends Construct {
   public readonly cluster: ecs.Cluster;
   /** Sink logs, which also carry the EMF metric lines (see crates/sink/src/emf.rs). */
   public readonly sinkLogGroup: logs.ILogGroup;
+  public readonly vpc: ec2.IVpc;
+  /** live-api in Cloud Map (SRV records carry IP and port), for the API Gateway VPC link. */
+  public readonly liveApiDiscovery: sd.IService;
+  public readonly liveApiSg: ec2.SecurityGroup;
+  public static readonly LIVE_API_PORT = 8080;
 
   constructor(scope: Construct, id: string, props: RuntimeProps) {
     super(scope, id);
@@ -57,8 +62,14 @@ export class Runtime extends Construct {
     const kafkaSg = new ec2.SecurityGroup(this, 'KafkaSg', { vpc, description: 'Kafka broker: clients only' });
     const sinkSg = new ec2.SecurityGroup(this, 'SinkSg', { vpc, description: 'Telemetry sink: no inbound' });
     const simSg = new ec2.SecurityGroup(this, 'SimulatorSg', { vpc, description: 'Simulator: no inbound' });
+    this.liveApiSg = new ec2.SecurityGroup(this, 'LiveApiSg', {
+      vpc,
+      description: 'live-api: inbound only from the API Gateway VPC link (added by the Web construct)',
+    });
     kafkaSg.addIngressRule(sinkSg, ec2.Port.tcp(9092), 'sink to kafka');
     kafkaSg.addIngressRule(simSg, ec2.Port.tcp(9092), 'simulator to kafka');
+    kafkaSg.addIngressRule(this.liveApiSg, ec2.Port.tcp(9092), 'live-api to kafka');
+    this.vpc = vpc;
 
     const logGroup = (name: string): logs.LogGroup =>
       new logs.LogGroup(this, `${name}Logs`, {
@@ -212,6 +223,45 @@ export class Runtime extends Construct {
       circuitBreaker: { enable: true, rollback: true },
     });
 
+    // ---------- live-api (second consumer group: latest state per vehicle, for the web map) ----------
+    const liveTask = new ecs.FargateTaskDefinition(this, 'LiveApiTask', {
+      cpu: 256,
+      memoryLimitMiB: 512,
+      runtimePlatform: { cpuArchitecture: ecs.CpuArchitecture.X86_64, operatingSystemFamily: ecs.OperatingSystemFamily.LINUX },
+    });
+    liveTask.addContainer('live-api', {
+      image: appImage,
+      command: ['live-api'],
+      essential: true,
+      portMappings: [{ containerPort: Runtime.LIVE_API_PORT }],
+      environment: {
+        KAFKA_BROKERS: KAFKA_BOOTSTRAP,
+        TOPIC,
+        GROUP_ID: 'live-api',
+        LOG_FORMAT: 'json',
+        RUST_LOG: 'info',
+      },
+      logging: ecs.LogDrivers.awsLogs({ streamPrefix: 'live-api', logGroup: logGroup('LiveApi') }),
+    });
+    const liveService = new ecs.FargateService(this, 'LiveApiService', {
+      cluster: this.cluster,
+      serviceName: 'live-api',
+      taskDefinition: liveTask,
+      desiredCount: 0,
+      assignPublicIp: true,
+      securityGroups: [this.liveApiSg],
+      minHealthyPercent: 0,
+      circuitBreaker: { enable: true, rollback: true },
+      // SRV (not A) records: API Gateway's Cloud Map integration needs the port as well as the IP.
+      cloudMapOptions: {
+        name: 'live-api',
+        dnsRecordType: sd.DnsRecordType.SRV,
+        dnsTtl: Duration.seconds(10),
+        containerPort: Runtime.LIVE_API_PORT,
+      },
+    });
+    this.liveApiDiscovery = liveService.cloudMapService!;
+
     // ---------- Reviewed cdk-nag findings ----------
     Validations.of(vpc).acknowledge({
       id: 'AwsSolutions-VPC7',
@@ -221,7 +271,7 @@ export class Runtime extends Construct {
       id: 'AwsSolutions-ECS4',
       reason: 'Container Insights is billed per metric; service logs and app metrics cover this demo.',
     });
-    for (const td of [kafkaTask, sinkTask, simTask]) {
+    for (const td of [kafkaTask, sinkTask, simTask, liveTask]) {
       Validations.of(td).acknowledge({
         id: 'AwsSolutions-ECS2',
         reason: 'Environment variables hold non-secret configuration only (no credentials).',

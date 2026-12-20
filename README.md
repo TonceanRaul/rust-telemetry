@@ -7,6 +7,10 @@ A Kafka consumer written in Rust that batches vehicle telemetry into **Parquet**
 **backpressure**, **at-least-once delivery** (effectively exactly-once at the file level) and
 **replay** from Kafka offsets.
 
+**Fleet Live web app:** a live map of the scooters (second Kafka consumer group, Rust `live-api`) and
+a history view of the data lake (Athena), on CloudFront. Open it after `./deploy/fleet.ps1 up`; the
+URL is the `SiteUrl` output of the stack.
+
 ```mermaid
 flowchart LR
     SIM["simulator<br/>500 scooters<br/>+ fault injection"] -->|JSON, key=vehicle_id| K[("Kafka<br/>telemetry.vehicles<br/>6 partitions")]
@@ -109,6 +113,7 @@ line every 10 s, so CloudWatch gets the key numbers without an agent or sidecar 
 crates/
   telemetry-model/   event schema + validation (shared contract)
   simulator/         scooter fleet model, rate control, fault injection
+  live-api/          second consumer group: latest state per vehicle, JSON over HTTP (axum)
   sink/
     pipeline.rs      batching, ordered commits, backpressure (Kafka-agnostic, unit-tested)
     writer.rs        Arrow → Parquet (zstd), Hive-style paths, retrying uploads
@@ -137,6 +142,7 @@ The AWS side is a CDK app in [infra/](infra/) (TypeScript, checked by **cdk-nag*
 | [SinkIdentity](infra/lib/sink-identity.ts) | Role `rt-sink`: **`s3:PutObject` on three prefixes only** (no read, list or delete). Trusted by one human role ARN and by ECS tasks of this account only (confused-deputy conditions); sessions last at most 1 hour |
 | [Runtime](infra/lib/runtime.ts) | VPC (2 AZs, public subnets, **no NAT gateway**, free S3 gateway endpoint), an ECS Fargate cluster and 3 services: **Kafka** (single KRaft broker, private DNS `kafka.telemetry.internal` via Cloud Map, plus a topic-init container), **simulator**, and **sink** (task role `rt-sink`). Kafka accepts connections only from the sink and simulator security groups; nothing accepts inbound internet traffic. Logs are kept 7 days |
 | [Monitoring](infra/lib/monitoring.ts) | CloudWatch **dashboard** (throughput, lag, S3 output, errors, ECS CPU/memory, alarm status, recent sink warnings) and **alarms** on consumer lag and S3 upload retries, notifying by e-mail through SNS. The address lives in SSM Parameter Store and is resolved at deploy time, so it is not in the repo or the template |
+| [Web](infra/lib/web.ts) | **Fleet Live**: CloudFront in front of a private S3 bucket (Origin Access Control) and an HTTP API. `/api/*` goes through a **VPC link + Cloud Map** to the `live-api` Fargate task (no load balancer, so $0 idle); `/api/history/*` goes to a Lambda that runs **fixed** Athena queries (no SQL from the browser). Stage throttling, API access logs, CSP and security headers; CloudFront caches live data 1 s and history 5 min |
 | [CiStack](infra/lib/ci-stack.ts) | Separate stack, deployed by hand: GitHub **OIDC provider** and the deploy role. The role trusts only jobs in this repo's `production` environment, and can only assume the CDK bootstrap roles |
 
 ### Running it on AWS
@@ -191,12 +197,32 @@ Trade-off: the CDK bootstrap's CloudFormation execution role has administrator r
 so whoever can merge to `main` can change anything in this account through CloudFormation. A real
 team would add required reviewers on the environment and bootstrap with a narrower execution policy.
 
+### Web app (Fleet Live)
+
+```
+simulator ─▶ Kafka ─┬─▶ sink ─▶ S3 (Parquet) ─▶ Athena ─▶ Lambda ──┐  /api/history/{view}
+                    └─▶ live-api ─────────────────────────────────┤  /api/vehicles, /api/stats
+                                                                  ▼
+browser ◀─ CloudFront (+ S3 site) ◀────── API Gateway (VPC link) ◀┘
+```
+
+- **Live map** ([web/](web/), TypeScript + Leaflet): polls every 2 s. `live-api` is a second,
+  independent consumer group starting at the newest offset; it keeps only the latest reading per
+  vehicle (late and duplicate readings are ignored), so it needs no storage.
+- **History**: four fixed queries (summary, readings by hour, status mix, hottest motors) over the
+  last 7 days of partitions; each scans a few MB. Cost is bounded by the workgroup's 1 GiB limit,
+  API throttling (20 req/s) and caching in CloudFront and the Lambda.
+- When the fleet is stopped the map shows a banner (API Gateway has no instance to route to) and the
+  History tab keeps working from S3.
+- Local development: `cd web; $env:API_ORIGIN="<SiteUrl>"; npm run dev` (proxies `/api` to AWS).
+
 ## Roadmap
 
 - [x] **AWS data lake**: S3, Glue, Athena and a least-privilege sink role, all in CDK with cdk-nag
 - [x] **ECS Fargate**: Kafka, simulator and sink in AWS (task role, so credentials refresh automatically)
 - [x] **Monitoring**: CloudWatch dashboard, lag and upload-retry alarms with e-mail (EMF, no agent)
 - [x] **CI/CD**: GitHub Actions with fmt, clippy, tests, cdk-nag and OIDC deploys (no stored keys)
+- [x] **Web app**: live map (second consumer group) and lake history (Athena), on CloudFront
 - [ ] Kafka on AWS (MSK Serverless with IAM auth, or self-managed on EC2 to save cost)
 - [ ] ARM64 (Graviton) images built natively in CI, about 20% cheaper on Fargate
 - [ ] Integration tests with Testcontainers (real Kafka); a backpressure demo with a throttled store

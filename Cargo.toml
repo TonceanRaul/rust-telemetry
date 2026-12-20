@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/telemetry-model", "crates/simulator", "crates/sink"]
+members = ["crates/telemetry-model", "crates/simulator", "crates/sink", "crates/live-api"]
 
 [workspace.package]
 version = "0.1.0"
