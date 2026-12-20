@@ -26,8 +26,8 @@ const KAFKA_BOOTSTRAP = `kafka.${NAMESPACE}:9092`;
  *
  * Cost-driven choices (see README): public subnets with no NAT gateway (tasks get public IPs but
  * security groups accept no inbound traffic from the internet), a single Kafka broker on Fargate
- * with ephemeral storage instead of MSK, and every service deployed with desiredCount 0;
- * deploy/fleet.ps1 starts and stops them.
+ * with ephemeral storage instead of MSK, and the task counts left to deploy/fleet.ps1
+ * (not in the template), so deploys never start or stop the running fleet.
  */
 export class Runtime extends Construct {
   public readonly cluster: ecs.Cluster;
@@ -142,7 +142,9 @@ export class Runtime extends Construct {
       cluster: this.cluster,
       serviceName: 'kafka',
       taskDefinition: kafkaTask,
-      desiredCount: 0,
+      // No desiredCount: CloudFormation then keeps the current count on every update, so deploys
+      // never start or stop the fleet; deploy/fleet.ps1 owns it. (Creating the stack from scratch
+      // starts 1 task per service: run `fleet.ps1 down` afterwards.)
       assignPublicIp: true, // needed to pull the image without a NAT gateway; SG blocks inbound
       securityGroups: [kafkaSg],
       // Never run two brokers with the same node id: stop the old task before starting a new one.
@@ -184,7 +186,7 @@ export class Runtime extends Construct {
       cluster: this.cluster,
       serviceName: 'sink',
       taskDefinition: sinkTask,
-      desiredCount: 0,
+      // desiredCount omitted on purpose (see KafkaService).
       assignPublicIp: true,
       securityGroups: [sinkSg],
       minHealthyPercent: 0,
@@ -216,7 +218,7 @@ export class Runtime extends Construct {
       cluster: this.cluster,
       serviceName: 'simulator',
       taskDefinition: simTask,
-      desiredCount: 0,
+      // desiredCount omitted on purpose (see KafkaService).
       assignPublicIp: true,
       securityGroups: [simSg],
       minHealthyPercent: 0,
@@ -247,7 +249,7 @@ export class Runtime extends Construct {
       cluster: this.cluster,
       serviceName: 'live-api',
       taskDefinition: liveTask,
-      desiredCount: 0,
+      // desiredCount omitted on purpose (see KafkaService).
       assignPublicIp: true,
       securityGroups: [this.liveApiSg],
       minHealthyPercent: 0,

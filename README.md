@@ -147,7 +147,8 @@ The AWS side is a CDK app in [infra/](infra/) (TypeScript, checked by **cdk-nag*
 
 ### Running it on AWS
 
-All services are deployed with **0 tasks**, so they cost nothing until started:
+The task counts are not in the CDK template: `fleet.ps1` alone starts and stops the services, so
+they cost nothing until started, and a deploy (CI included) never starts or stops a running fleet:
 
 ```powershell
 ./deploy/fleet.ps1 up       # Kafka first (waits for its health check), then sink + simulator
