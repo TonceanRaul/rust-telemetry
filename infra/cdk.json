@@ -10,6 +10,7 @@
   "context": {
     "region": "eu-north-1",
     "githubRepo": "TonceanRaul/rust-telemetry",
+    "githubSubjectPrefix": "repo:TonceanRaul@42072525/rust-telemetry@1504820677",
     "retainData": true,
     "@aws-cdk/aws-signer:signingProfileNamePassedToCfn": true,
     "@aws-cdk/core:newStyleStackSynthesis": true,

@@ -5,6 +5,13 @@ import { Construct } from 'constructs';
 export interface CiStackProps extends StackProps {
   /** owner/name of the GitHub repository allowed to deploy. */
   readonly githubRepo: string;
+  /**
+   * Prefix of the OIDC `sub` claim GitHub issues for that repo. With GitHub's immutable subjects it
+   * includes the numeric owner and repo IDs (`repo:owner@id/name@id`), so a deleted repo re-created
+   * under the same name by someone else can never match. Check yours with:
+   *   gh api repos/<owner>/<repo>/actions/oidc/customization/sub
+   */
+  readonly githubSubjectPrefix: string;
   /** GitHub environment the deploy job runs in (restricted to the main branch in GitHub). */
   readonly githubEnvironment: string;
   /** CDK bootstrap qualifier (default hnb659fds). */
@@ -40,7 +47,7 @@ export class CiStack extends Stack {
         StringEquals: {
           'token.actions.githubusercontent.com:aud': 'sts.amazonaws.com',
           // Only jobs that run in this repo's deploy environment, not any branch, fork or PR.
-          'token.actions.githubusercontent.com:sub': `repo:${props.githubRepo}:environment:${props.githubEnvironment}`,
+          'token.actions.githubusercontent.com:sub': `${props.githubSubjectPrefix}:environment:${props.githubEnvironment}`,
         },
       }),
     });

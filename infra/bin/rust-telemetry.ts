@@ -38,6 +38,7 @@ new CiStack(app, 'RustTelemetryCi', {
   env: { account, region: ctx('region') },
   description: 'GitHub Actions OIDC provider and deploy role for rust-telemetry',
   githubRepo: ctx('githubRepo'),
+  githubSubjectPrefix: ctx('githubSubjectPrefix'),
   githubEnvironment: 'production',
 });
 

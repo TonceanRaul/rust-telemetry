@@ -183,7 +183,9 @@ the e-mail subscriber.
    it to ECR and updates the stack. **No AWS keys are stored in GitHub.**
 
 Two locks protect the deploy: the AWS trust policy accepts only the `production` environment of this
-repo, and the GitHub environment accepts only the `main` branch. Actions are pinned to commit SHAs.
+repo, and the GitHub environment accepts only the `main` branch. The trust uses GitHub's **immutable
+subject** (`repo:owner@<id>/name@<id>`), so a re-created repo with the same name cannot deploy. The
+role ARN is a GitHub secret so it is masked in the public logs. Actions are pinned to commit SHAs.
 
 Trade-off: the CDK bootstrap's CloudFormation execution role has administrator rights by default,
 so whoever can merge to `main` can change anything in this account through CloudFormation. A real
