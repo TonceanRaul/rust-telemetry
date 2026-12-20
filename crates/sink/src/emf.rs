@@ -20,7 +20,12 @@ const METRICS: &[(&str, &str, &str, bool)] = &[
     ("RowsWritten", "telemetry_rows_written_total", "Count", true),
     ("FilesWritten", "telemetry_files_written_total", "Count", true),
     ("BytesWritten", "telemetry_bytes_written_total", "Bytes", true),
-    ("MalformedRecords", "telemetry_records_total{result=\"malformed\"}", "Count", true),
+    (
+        "MalformedRecords",
+        "telemetry_records_total{result=\"malformed\"}",
+        "Count",
+        true,
+    ),
     ("UploadRetries", "telemetry_upload_retries_total", "Count", true),
     ("BackpressurePaused", "telemetry_consumer_paused", "None", false),
 ];
@@ -33,13 +38,20 @@ pub struct Emf {
 
 impl Emf {
     pub fn new(handle: PrometheusHandle, source: &str) -> Self {
-        Self { handle, source: source.to_string(), previous: HashMap::new() }
+        Self {
+            handle,
+            source: source.to_string(),
+            previous: HashMap::new(),
+        }
     }
 
     /// Build the EMF line for this interval and print it.
     pub fn report(&mut self) {
         let values = parse(&self.handle.render());
-        let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
         println!("{}", self.line(&values, now_ms));
     }
 
@@ -95,7 +107,8 @@ fn sum(values: &HashMap<String, f64>, prom: &str) -> f64 {
             base == name && label.is_none_or(|lbl| k.contains(lbl))
         })
         .map(|(_, v)| v)
-        .sum()
+        .sum::<f64>()
+        + 0.0 // an empty f64 sum is -0.0; normalise so idle gauges read 0, not -0
 }
 
 #[cfg(test)]
@@ -110,7 +123,9 @@ mod tests {
             telemetry_records_total{result=\"ok\"} 100\n\
             telemetry_records_total{result=\"malformed\"} 5\n\
             telemetry_consumer_lag_total 42\n";
-        let handle = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder().handle();
+        let handle = metrics_exporter_prometheus::PrometheusBuilder::new()
+            .build_recorder()
+            .handle();
         let mut emf = Emf::new(handle, "ecs");
 
         let first = emf.line(&parse(text), 1);
@@ -120,7 +135,9 @@ mod tests {
         assert_eq!(first["Source"], "ecs");
         assert_eq!(first["_aws"]["CloudWatchMetrics"][0]["Namespace"], NAMESPACE);
 
-        let text2 = text.replace("} 100\n", "} 160\n").replace("lag_total 42", "lag_total 7");
+        let text2 = text
+            .replace("} 100\n", "} 160\n")
+            .replace("lag_total 42", "lag_total 7");
         let second = emf.line(&parse(&text2), 2);
         assert_eq!(second["RowsWritten"], 60.0, "delta since previous report");
         assert_eq!(second["ConsumerLag"], 7.0, "gauge is not a delta");

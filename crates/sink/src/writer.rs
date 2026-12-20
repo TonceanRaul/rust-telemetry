@@ -15,8 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use arrow_array::{
-    ArrayRef, Float32Array, Float64Array, Int32Array, Int64Array, RecordBatch, StringArray,
-    TimestampMillisecondArray,
+    ArrayRef, Float32Array, Float64Array, Int32Array, Int64Array, RecordBatch, StringArray, TimestampMillisecondArray,
 };
 use arrow_schema::{DataType, Field, Schema, SchemaRef, TimeUnit};
 use chrono::{DateTime, Utc};
@@ -67,8 +66,17 @@ pub fn schema() -> SchemaRef {
 
 /// Encode + upload. Upload failures are retried with backoff; if they still fail the error is
 /// returned and the caller must NOT commit (the process restarts and re-reads the range).
-pub async fn flush(store: Arc<dyn ObjectStore>, prefix: Path, source: Arc<str>, batch: SealedBatch) -> Result<FlushStats> {
-    let mut stats = FlushStats { rows: batch.rows.len(), errors: batch.errors.len(), ..Default::default() };
+pub async fn flush(
+    store: Arc<dyn ObjectStore>,
+    prefix: Path,
+    source: Arc<str>,
+    batch: SealedBatch,
+) -> Result<FlushStats> {
+    let mut stats = FlushStats {
+        rows: batch.rows.len(),
+        errors: batch.errors.len(),
+        ..Default::default()
+    };
     let ingest_ms = now_ms();
     // Parquet encoding is CPU-bound: keep it off the async worker threads.
     let objects = tokio::task::spawn_blocking(move || encode(&prefix, &source, &batch, ingest_ms))
@@ -83,13 +91,19 @@ pub async fn flush(store: Arc<dyn ObjectStore>, prefix: Path, source: Arc<str>, 
 }
 
 pub fn encode(prefix: &Path, source: &str, b: &SealedBatch, ingest_ms: i64) -> Result<Vec<Object>> {
-    let stem = format!("{source}-p{:03}-{:020}-{:020}", b.partition, b.first_offset, b.last_offset);
+    let stem = format!(
+        "{source}-p{:03}-{:020}-{:020}",
+        b.partition, b.first_offset, b.last_offset
+    );
     let mut out = Vec::new();
 
     let mut by_hour: BTreeMap<(String, String), Vec<&Row>> = BTreeMap::new();
     for r in &b.rows {
         let t = utc(r.ev.ts_ms);
-        by_hour.entry((t.format("%Y-%m-%d").to_string(), t.format("%H").to_string())).or_default().push(r);
+        by_hour
+            .entry((t.format("%Y-%m-%d").to_string(), t.format("%H").to_string()))
+            .or_default()
+            .push(r);
     }
     for ((day, hour), rows) in by_hour {
         let batch = to_record_batch(&rows, b.partition, ingest_ms)?;
@@ -121,7 +135,10 @@ pub fn encode(prefix: &Path, source: &str, b: &SealedBatch, ingest_ms: i64) -> R
     }
     for (day, bytes) in errors_by_day {
         out.push(Object {
-            path: prefix.child("errors").child(format!("dt={day}")).child(format!("{stem}.jsonl")),
+            path: prefix
+                .child("errors")
+                .child(format!("dt={day}"))
+                .child(format!("{stem}.jsonl")),
             bytes,
         });
     }
@@ -132,8 +149,12 @@ fn to_record_batch(rows: &[&Row], partition: i32, ingest_ms: i64) -> Result<Reco
     let n = rows.len();
     let ts = |v: Vec<Option<i64>>| TimestampMillisecondArray::from(v).with_timezone("UTC");
     let cols: Vec<ArrayRef> = vec![
-        Arc::new(StringArray::from_iter_values(rows.iter().map(|r| r.ev.event_id.as_str()))),
-        Arc::new(StringArray::from_iter_values(rows.iter().map(|r| r.ev.vehicle_id.as_str()))),
+        Arc::new(StringArray::from_iter_values(
+            rows.iter().map(|r| r.ev.event_id.as_str()),
+        )),
+        Arc::new(StringArray::from_iter_values(
+            rows.iter().map(|r| r.ev.vehicle_id.as_str()),
+        )),
         Arc::new(ts(rows.iter().map(|r| Some(r.ev.ts_ms)).collect())),
         Arc::new(Float64Array::from_iter_values(rows.iter().map(|r| r.ev.lat))),
         Arc::new(Float64Array::from_iter_values(rows.iter().map(|r| r.ev.lon))),
@@ -142,7 +163,9 @@ fn to_record_batch(rows: &[&Row], partition: i32, ingest_ms: i64) -> Result<Reco
         Arc::new(Float32Array::from_iter_values(rows.iter().map(|r| r.ev.motor_temp_c))),
         Arc::new(Float64Array::from_iter_values(rows.iter().map(|r| r.ev.odometer_km))),
         Arc::new(StringArray::from_iter_values(rows.iter().map(|r| r.ev.status.as_str()))),
-        Arc::new(Int32Array::from_iter_values(rows.iter().map(|r| i32::from(r.ev.schema_version)))),
+        Arc::new(Int32Array::from_iter_values(
+            rows.iter().map(|r| i32::from(r.ev.schema_version)),
+        )),
         Arc::new(Int32Array::from(vec![partition; n])),
         Arc::new(Int64Array::from_iter_values(rows.iter().map(|r| r.offset))),
         Arc::new(ts(rows.iter().map(|r| r.kafka_ts_ms).collect())),
@@ -186,7 +209,10 @@ fn utc(ms: i64) -> DateTime<Utc> {
 }
 
 pub fn now_ms() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 #[cfg(test)]

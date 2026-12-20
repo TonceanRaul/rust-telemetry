@@ -56,7 +56,12 @@ pub struct PartitionState {
 
 impl PartitionState {
     fn new(epoch: u64, first_offset: i64) -> Self {
-        Self { epoch, next_expected: first_offset, open: None, pending: VecDeque::new() }
+        Self {
+            epoch,
+            next_expected: first_offset,
+            open: None,
+            pending: VecDeque::new(),
+        }
     }
 
     pub fn unflushed_records(&self) -> usize {
@@ -144,7 +149,12 @@ impl Pipeline {
         if offset < st.next_expected {
             // We were moved back (e.g. reassigned after a rebalance we observed late). Everything
             // not yet committed for this partition is unreliable: start a fresh epoch.
-            warn!(partition, offset, expected = st.next_expected, "offset rewind; discarding uncommitted state");
+            warn!(
+                partition,
+                offset,
+                expected = st.next_expected,
+                "offset rewind; discarding uncommitted state"
+            );
             counter!("telemetry_partition_resets_total").increment(1);
             self.next_epoch += 1;
             *st = PartitionState::new(self.next_epoch, offset);
@@ -158,7 +168,11 @@ impl Pipeline {
             Ok(ev) => {
                 self.stats.records += 1;
                 counter!("telemetry_records_total", "result" => "ok").increment(1);
-                b.rows.push(Row { ev, offset, kafka_ts_ms });
+                b.rows.push(Row {
+                    ev,
+                    offset,
+                    kafka_ts_ms,
+                });
             }
             Err(error) => {
                 self.stats.malformed += 1;
@@ -208,17 +222,31 @@ impl Pipeline {
             if !current {
                 self.stats.discarded_batches += 1;
                 counter!("telemetry_batches_discarded_total").increment(1);
-                debug!(partition = batch.partition, seq = batch.seq, "dropping batch from a revoked/reset partition");
+                debug!(
+                    partition = batch.partition,
+                    seq = batch.seq,
+                    "dropping batch from a revoked/reset partition"
+                );
                 continue;
             }
             self.inflight += 1;
-            let (store, prefix, source, tx) = (self.store.clone(), self.prefix.clone(), self.source.clone(), self.done_tx.clone());
+            let (store, prefix, source, tx) = (
+                self.store.clone(),
+                self.prefix.clone(),
+                self.source.clone(),
+                self.done_tx.clone(),
+            );
             tokio::spawn(async move {
                 let (partition, epoch, seq) = (batch.partition, batch.epoch, batch.seq);
                 let started = Instant::now();
                 let result = writer::flush(store, prefix, source, batch).await;
                 histogram!("telemetry_flush_seconds").record(started.elapsed().as_secs_f64());
-                let _ = tx.send(Completion { partition, epoch, seq, result });
+                let _ = tx.send(Completion {
+                    partition,
+                    epoch,
+                    seq,
+                    result,
+                });
             });
         }
         gauge!("telemetry_inflight_uploads").set(self.inflight as f64);
@@ -242,7 +270,11 @@ impl Pipeline {
 
         let mut parts = self.parts.lock().expect("partition map poisoned");
         let Some(st) = parts.get_mut(&c.partition).filter(|s| s.epoch == c.epoch) else {
-            debug!(partition = c.partition, seq = c.seq, "upload finished for a partition we no longer own");
+            debug!(
+                partition = c.partition,
+                seq = c.seq,
+                "upload finished for a partition we no longer own"
+            );
             return Ok(Vec::new());
         };
         if let Some(p) = st.pending.iter_mut().find(|p| p.seq == c.seq) {
@@ -287,7 +319,11 @@ fn seal(
 ) {
     let Some(b) = st.open.take() else { return };
     *next_seq += 1;
-    st.pending.push_back(Pending { seq: *next_seq, next_offset: b.last_offset + 1, done: false });
+    st.pending.push_back(Pending {
+        seq: *next_seq,
+        next_offset: b.last_offset + 1,
+        done: false,
+    });
     counter!("telemetry_batches_sealed_total", "reason" => reason).increment(1);
     sealed.push_back(SealedBatch {
         partition,
@@ -346,12 +382,23 @@ mod tests {
 
     fn pipeline(max_records: usize) -> (Pipeline, mpsc::UnboundedReceiver<Completion>, SharedPartitions) {
         let parts = SharedPartitions::default();
-        let (p, rx) = Pipeline::new(parts.clone(), limits(max_records), Arc::new(InMemory::new()), Path::default(), "test");
+        let (p, rx) = Pipeline::new(
+            parts.clone(),
+            limits(max_records),
+            Arc::new(InMemory::new()),
+            Path::default(),
+            "test",
+        );
         (p, rx, parts)
     }
 
     fn ok(partition: i32, epoch: u64, seq: u64) -> Completion {
-        Completion { partition, epoch, seq, result: Ok(FlushStats::default()) }
+        Completion {
+            partition,
+            epoch,
+            seq,
+            result: Ok(FlushStats::default()),
+        }
     }
 
     #[test]
@@ -386,7 +433,11 @@ mod tests {
         p.on_message(0, 11, None, None, Some(&payload(11))); // sealed (epoch 1)
         p.on_message(0, 10, None, None, Some(&payload(10))); // rewind → epoch 2
         p.inflight = 1;
-        assert_eq!(p.on_completion(ok(0, 1, 1)).unwrap(), vec![], "old epoch must not commit");
+        assert_eq!(
+            p.on_completion(ok(0, 1, 1)).unwrap(),
+            vec![],
+            "old epoch must not commit"
+        );
     }
 
     #[test]

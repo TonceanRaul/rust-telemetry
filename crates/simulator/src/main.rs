@@ -18,7 +18,11 @@ use tracing::info;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser, Debug)]
-#[command(name = "simulator", version, about = "Simulated scooter fleet publishing telemetry to Kafka")]
+#[command(
+    name = "simulator",
+    version,
+    about = "Simulated scooter fleet publishing telemetry to Kafka"
+)]
 struct Args {
     #[arg(long, env = "KAFKA_BROKERS", default_value = "localhost:19092")]
     brokers: String,
@@ -185,7 +189,10 @@ fn pct(p: f64) -> f64 {
 }
 
 fn now_ms() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 async fn shutdown_signal() {

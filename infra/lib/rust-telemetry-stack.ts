@@ -25,6 +25,14 @@ export interface RustTelemetryStackProps extends StackProps {
  *   Monitoring    CloudWatch dashboard, lag + upload-retry alarms, SNS e-mail (address read from SSM)
  */
 export class RustTelemetryStack extends Stack {
+  /**
+   * Declared instead of looked up: synth needs no AWS credentials (CI runs it without any) and no
+   * cdk.context.json. The VPC uses the first two.
+   */
+  override get availabilityZones(): string[] {
+    return ['a', 'b', 'c'].map((z) => `${this.region}${z}`);
+  }
+
   constructor(scope: Construct, id: string, props: RustTelemetryStackProps) {
     super(scope, id, props);
 

@@ -154,7 +154,9 @@ async fn main() -> Result<()> {
     let metrics_handle = recorder.handle();
     metrics::set_global_recorder(recorder).context("installing metrics recorder")?;
     tokio::spawn(exporter);
-    let emf = common.emf_metrics.then(|| emf::Emf::new(metrics_handle, &common.source_id));
+    let emf = common
+        .emf_metrics
+        .then(|| emf::Emf::new(metrics_handle, &common.source_id));
 
     match cli.cmd {
         Cmd::Run(a) => run(a, emf).await,
@@ -171,7 +173,10 @@ async fn run(a: RunArgs, mut emf: Option<emf::Emf>) -> Result<()> {
         c.kafka_config()
             .set("group.id", &a.group_id)
             .set("auto.offset.reset", "earliest")
-            .create_with_context(SinkContext { parts: parts.clone(), paused: paused.clone() })
+            .create_with_context(SinkContext {
+                parts: parts.clone(),
+                paused: paused.clone(),
+            })
             .context("creating Kafka consumer")?,
     );
     consumer.subscribe(&[c.topic.as_str()])?;
@@ -217,16 +222,23 @@ async fn run(a: RunArgs, mut emf: Option<emf::Emf>) -> Result<()> {
 
     pipe.seal_all();
     let timeout = Duration::from_secs(a.drain_timeout_secs);
-    drain(&mut pipe, &mut done_rx, timeout, |commits| commit(&consumer, &c.topic, commits, CommitMode::Sync)).await?;
+    drain(&mut pipe, &mut done_rx, timeout, |commits| {
+        commit(&consumer, &c.topic, commits, CommitMode::Sync)
+    })
+    .await?;
     pipe.log_stats();
-    if let Some(e) = emf.as_mut() { e.report(); }
+    if let Some(e) = emf.as_mut() {
+        e.report();
+    }
     info!("sink stopped cleanly");
     Ok(())
 }
 
 async fn replay(a: ReplayArgs) -> Result<()> {
     let c = &a.common;
-    let id = a.id.clone().unwrap_or_else(|| Utc::now().format("%Y%m%dT%H%M%SZ").to_string());
+    let id =
+        a.id.clone()
+            .unwrap_or_else(|| Utc::now().format("%Y%m%dT%H%M%SZ").to_string());
     let from_ms = parse_time(&a.from)?;
     let to_ms = a.to.as_deref().map(parse_time).transpose()?;
     let (store, base) = storage::open(&c.output_url)?;
@@ -236,7 +248,10 @@ async fn replay(a: ReplayArgs) -> Result<()> {
     let consumer: Arc<KafkaConsumer> = Arc::new(
         c.kafka_config()
             .set("group.id", format!("telemetry-replay-{id}"))
-            .create_with_context(SinkContext { parts: parts.clone(), paused: paused.clone() })
+            .create_with_context(SinkContext {
+                parts: parts.clone(),
+                paused: paused.clone(),
+            })
             .context("creating Kafka consumer")?,
     );
 
@@ -307,7 +322,12 @@ async fn replay(a: ReplayArgs) -> Result<()> {
 }
 
 /// For each partition: (partition, first offset at/after `from`, stop offset exclusive).
-fn plan_replay(consumer: &KafkaConsumer, topic: &str, from_ms: i64, to_ms: Option<i64>) -> Result<Vec<(i32, i64, i64)>> {
+fn plan_replay(
+    consumer: &KafkaConsumer,
+    topic: &str,
+    from_ms: i64,
+    to_ms: Option<i64>,
+) -> Result<Vec<(i32, i64, i64)>> {
     let t = Duration::from_secs(10);
     let md = consumer.fetch_metadata(Some(topic), t)?;
     let partitions: Vec<i32> = md
@@ -431,7 +451,9 @@ fn report_lag(consumer: Arc<KafkaConsumer>, topic: String) {
         let Ok(committed) = consumer.committed(t) else { return };
         let mut total = 0i64;
         for e in committed.elements_for_topic(&topic) {
-            let Ok((low, high)) = consumer.fetch_watermarks(&topic, e.partition(), t) else { continue };
+            let Ok((low, high)) = consumer.fetch_watermarks(&topic, e.partition(), t) else {
+                continue;
+            };
             let pos = match e.offset() {
                 Offset::Offset(o) => o,
                 _ => low,
@@ -445,8 +467,15 @@ fn report_lag(consumer: Arc<KafkaConsumer>, topic: String) {
 }
 
 fn parse_source_id(s: &str) -> Result<String, String> {
-    let ok = !s.is_empty() && s.len() <= 32 && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-    if ok { Ok(s.to_string()) } else { Err(format!("'{s}' must be 1-32 chars of a-z, 0-9 or '-'")) }
+    let ok = !s.is_empty()
+        && s.len() <= 32
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if ok {
+        Ok(s.to_string())
+    } else {
+        Err(format!("'{s}' must be 1-32 chars of a-z, 0-9 or '-'"))
+    }
 }
 
 fn parse_time(s: &str) -> Result<i64> {

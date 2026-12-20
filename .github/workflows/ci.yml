@@ -1,0 +1,86 @@
+# Every push and pull request: Rust checks + infrastructure synth (cdk-nag security rules).
+# Pushes to main additionally deploy the app stack to AWS, using OpenID Connect (no stored keys).
+#
+# Actions are pinned to commit SHAs (a tag can be moved to other code; a SHA cannot).
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  rust:
+    name: Rust (fmt, clippy, tests)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # rdkafka builds librdkafka from source with CMake (preinstalled on the runner).
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+
+  infra:
+    name: Infra (typecheck, synth, cdk-nag)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: infra
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: infra/package-lock.json
+      - run: npm ci
+      - run: npx tsc --noEmit
+      # No AWS credentials here (pull requests must not get any): synth with a placeholder account.
+      # cdk-nag runs during synth and fails the job on any unacknowledged finding.
+      - run: npx cdk synth --quiet -c account=111111111111
+
+  deploy:
+    name: Deploy to AWS
+    needs: [rust, infra]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    # The AWS role trusts only jobs in this environment, and the environment only allows main.
+    environment: production
+    permissions:
+      contents: read
+      id-token: write # lets the job request the OIDC token that AWS exchanges for credentials
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false # never interrupt a CloudFormation deployment
+    defaults:
+      run:
+        working-directory: infra
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: infra/package-lock.json
+      - run: npm ci
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: github-${{ github.run_id }}
+          aws-region: ${{ vars.AWS_REGION }}
+          mask-aws-account-id: true # logs of a public repo are public
+      # Only the app stack. The CI identity stack (RustTelemetryCi) is deployed by hand.
+      - run: npx cdk deploy RustTelemetry --require-approval never --progress events

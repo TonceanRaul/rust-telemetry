@@ -40,8 +40,8 @@ export class Runtime extends Construct {
 
     // ---------- Network ----------
     const vpc = new ec2.Vpc(this, 'Vpc', {
-      // Named AZs instead of maxAzs: no account-specific lookup, so no cdk.context.json to commit.
-      availabilityZones: [`${Stack.of(this).region}a`, `${Stack.of(this).region}b`],
+      // The stack declares its AZs (no lookup); use the first two.
+      availabilityZones: Stack.of(this).availabilityZones.slice(0, 2),
       natGateways: 0,
       subnetConfiguration: [{ name: 'public', subnetType: ec2.SubnetType.PUBLIC, cidrMask: 24 }],
     });

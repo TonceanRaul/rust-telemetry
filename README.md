@@ -1,5 +1,7 @@
 # Rust Telemetry Pipeline
 
+[![ci](https://github.com/TonceanRaul/rust-telemetry/actions/workflows/ci.yml/badge.svg)](https://github.com/TonceanRaul/rust-telemetry/actions/workflows/ci.yml)
+
 A Kafka consumer written in Rust that batches vehicle telemetry into **Parquet** and writes it to
 **object storage** (a local folder or Amazon S3), partitioned by event time. It provides
 **backpressure**, **at-least-once delivery** (effectively exactly-once at the file level) and
@@ -97,6 +99,10 @@ Simulator: `VEHICLES`, `RATE`, `BURST_EVERY_SECS`, `BURST_SECS`, `BURST_MULTIPLI
 `telemetry_consumer_lag{partition}` / `telemetry_consumer_lag_total`, `telemetry_commits_total`,
 `telemetry_upload_retries_total`, `telemetry_partition_resets_total`, `telemetry_batches_discarded_total`.
 
+With `EMF_METRICS=true` (set on ECS) the sink also prints one CloudWatch **Embedded Metric Format**
+line every 10 s, so CloudWatch gets the key numbers without an agent or sidecar (see
+[emf.rs](crates/sink/src/emf.rs)).
+
 ## Project layout
 
 ```
@@ -108,6 +114,7 @@ crates/
     writer.rs        Arrow → Parquet (zstd), Hive-style paths, retrying uploads
     kafka.rs         rebalance handling
     storage.rs       file:// | s3:// | memory://
+    emf.rs           CloudWatch metrics as log lines (Embedded Metric Format)
     main.rs          run / replay modes, lag reporting, graceful shutdown
 ```
 
@@ -120,7 +127,7 @@ crates/
 
 ## AWS (infrastructure as code)
 
-The AWS side is a CDK app in [infra/](infra/) (TypeScript, one stack, checked by **cdk-nag** on every synth):
+The AWS side is a CDK app in [infra/](infra/) (TypeScript, checked by **cdk-nag** on every synth). No account ID is committed: CDK takes it from the credentials it runs with.
 
 | Building block | What it creates |
 |---|---|
@@ -129,6 +136,8 @@ The AWS side is a CDK app in [infra/](infra/) (TypeScript, one stack, checked by
 | [Analytics](infra/lib/analytics.ts) | Athena workgroup with enforced settings, a **1 GB per-query scan limit** and managed results; the [example queries](deploy/athena/02-example-queries.sql) are saved in it |
 | [SinkIdentity](infra/lib/sink-identity.ts) | Role `rt-sink`: **`s3:PutObject` on three prefixes only** (no read, list or delete). Trusted by one human role ARN and by ECS tasks of this account only (confused-deputy conditions); sessions last at most 1 hour |
 | [Runtime](infra/lib/runtime.ts) | VPC (2 AZs, public subnets, **no NAT gateway**, free S3 gateway endpoint), an ECS Fargate cluster and 3 services: **Kafka** (single KRaft broker, private DNS `kafka.telemetry.internal` via Cloud Map, plus a topic-init container), **simulator**, and **sink** (task role `rt-sink`). Kafka accepts connections only from the sink and simulator security groups; nothing accepts inbound internet traffic. Logs are kept 7 days |
+| [Monitoring](infra/lib/monitoring.ts) | CloudWatch **dashboard** (throughput, lag, S3 output, errors, ECS CPU/memory, alarm status, recent sink warnings) and **alarms** on consumer lag and S3 upload retries, notifying by e-mail through SNS. The address lives in SSM Parameter Store and is resolved at deploy time, so it is not in the repo or the template |
+| [CiStack](infra/lib/ci-stack.ts) | Separate stack, deployed by hand: GitHub **OIDC provider** and the deploy role. The role trusts only jobs in this repo's `production` environment, and can only assume the CDK bootstrap roles |
 
 ### Running it on AWS
 
@@ -155,13 +164,39 @@ npx cdk diff; npx cdk deploy
 
 Verified after deploy: CloudFormation drift **IN_SYNC**. As `rt-sink`, writing to an allowed prefix succeeds, while writing at the root, reading, listing and deleting are all **AccessDenied**.
 
+### Monitoring
+
+Metrics come from the sink as Embedded Metric Format log lines (namespace `RustTelemetry`, dimension
+`Source=ecs`): `ConsumerLag`, `RowsWritten`, `FilesWritten`, `BytesWritten`, `MalformedRecords`,
+`UploadRetries`, `BackpressurePaused`. Alarms treat missing data as OK, because the fleet is normally
+stopped. Verified: all 7 metrics extracted from the plain `awslogs` driver, and a test alarm reached
+the e-mail subscriber.
+
+### CI/CD (GitHub Actions + OIDC)
+
+[ci.yml](.github/workflows/ci.yml) runs on every push and pull request:
+
+1. **Rust:** `cargo fmt --check`, `clippy -D warnings`, `cargo test`.
+2. **Infra:** typecheck and `cdk synth` with cdk-nag, without any AWS credentials.
+3. **Deploy** (pushes to `main` only): GitHub issues a short-lived OIDC token, AWS exchanges it for
+   1-hour credentials of `github-rust-telemetry-deploy`, and `cdk deploy` builds the image, pushes
+   it to ECR and updates the stack. **No AWS keys are stored in GitHub.**
+
+Two locks protect the deploy: the AWS trust policy accepts only the `production` environment of this
+repo, and the GitHub environment accepts only the `main` branch. Actions are pinned to commit SHAs.
+
+Trade-off: the CDK bootstrap's CloudFormation execution role has administrator rights by default,
+so whoever can merge to `main` can change anything in this account through CloudFormation. A real
+team would add required reviewers on the environment and bootstrap with a narrower execution policy.
+
 ## Roadmap
 
 - [x] **AWS data lake**: S3, Glue, Athena and a least-privilege sink role, all in CDK with cdk-nag
 - [x] **ECS Fargate**: Kafka, simulator and sink in AWS (task role, so credentials refresh automatically)
-- [ ] CloudWatch dashboard and alarms on consumer lag (export the sink's Prometheus metrics as CloudWatch metrics)
+- [x] **Monitoring**: CloudWatch dashboard, lag and upload-retry alarms with e-mail (EMF, no agent)
+- [x] **CI/CD**: GitHub Actions with fmt, clippy, tests, cdk-nag and OIDC deploys (no stored keys)
 - [ ] Kafka on AWS (MSK Serverless with IAM auth, or self-managed on EC2 to save cost)
-- [ ] GitHub Actions CI (fmt, clippy, tests, image build, push to ECR via OIDC)
+- [ ] ARM64 (Graviton) images built natively in CI, about 20% cheaper on Fargate
 - [ ] Integration tests with Testcontainers (real Kafka); a backpressure demo with a throttled store
 - [ ] Compaction job for small files; optional Apache Iceberg output
 - [ ] Upgrade to the latest rdkafka / arrow major versions

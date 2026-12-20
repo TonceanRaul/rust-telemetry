@@ -9,6 +9,7 @@
   },
   "context": {
     "region": "eu-north-1",
+    "githubRepo": "TonceanRaul/rust-telemetry",
     "retainData": true,
     "@aws-cdk/aws-signer:signingProfileNamePassedToCfn": true,
     "@aws-cdk/core:newStyleStackSynthesis": true,

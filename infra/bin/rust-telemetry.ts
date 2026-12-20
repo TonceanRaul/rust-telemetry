@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { App, Tags, Validations } from 'aws-cdk-lib';
 import { AwsSolutionsChecks } from 'cdk-nag';
+import { CiStack } from '../lib/ci-stack';
 import { RustTelemetryStack } from '../lib/rust-telemetry-stack';
 
 const app = new App();
@@ -30,6 +31,14 @@ new RustTelemetryStack(app, 'RustTelemetry', {
   humanRoleArn,
   // Context values from -c arrive as strings: only an explicit "false" turns retention off.
   retainData: String(app.node.tryGetContext('retainData')) !== 'false',
+});
+
+// GitHub Actions deploy identity (OIDC). Deployed by hand, once; never by the pipeline itself.
+new CiStack(app, 'RustTelemetryCi', {
+  env: { account, region: ctx('region') },
+  description: 'GitHub Actions OIDC provider and deploy role for rust-telemetry',
+  githubRepo: ctx('githubRepo'),
+  githubEnvironment: 'production',
 });
 
 Tags.of(app).add('project', 'rust-telemetry');
