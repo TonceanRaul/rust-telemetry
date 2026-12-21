@@ -51,7 +51,7 @@ const dayProjection = {
   'projection.dt.interval.unit': 'DAYS',
 };
 
-/** Glue Data Catalog: database "telemetry" with the tables "vehicles" and "errors". */
+/** Glue Data Catalog: database "telemetry" with the tables "vehicles", "errors" and "replays". */
 export class Catalog extends Construct {
   public static readonly DATABASE = 'telemetry';
 
@@ -120,8 +120,44 @@ export class Catalog extends Construct {
       },
     });
 
+    // Output of `sink replay` (deploy/fleet.ps1 replay): same columns as vehicles, one folder per run.
+    // replay_id is "injected": Athena takes it from the query, so every query must say
+    // WHERE replay_id = '...' (it then reads only that run's folder).
+    const replays = new glue.CfnTable(this, 'ReplaysTable', {
+      catalogId,
+      databaseName: Catalog.DATABASE,
+      tableInput: {
+        name: 'replays',
+        description: 'Re-processed time windows (sink replay). Query with WHERE replay_id = ...',
+        tableType: 'EXTERNAL_TABLE',
+        partitionKeys: [
+          { name: 'replay_id', type: 'string' },
+          { name: 'dt', type: 'string' },
+          { name: 'hour', type: 'string' },
+        ],
+        parameters: {
+          EXTERNAL: 'TRUE',
+          classification: 'parquet',
+          ...dayProjection,
+          'projection.replay_id.type': 'injected',
+          'projection.hour.type': 'integer',
+          'projection.hour.range': '0,23',
+          'projection.hour.digits': '2',
+          'storage.location.template': root + '/replays/${replay_id}/vehicles/dt=${dt}/hour=${hour}/',
+        },
+        storageDescriptor: {
+          columns: VEHICLE_COLUMNS,
+          location: `${root}/replays/`,
+          inputFormat: 'org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat',
+          outputFormat: 'org.apache.hadoop.hive.ql.io.parquet.MapredParquetOutputFormat',
+          serdeInfo: { serializationLibrary: 'org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe' },
+        },
+      },
+    });
+
     // Tables reference the database by name only, so tell CloudFormation the creation order.
     vehicles.addResourceDependency(db);
     errors.addResourceDependency(db);
+    replays.addResourceDependency(db);
   }
 }

@@ -166,6 +166,21 @@ they cost nothing until started, and a deploy (CI included) never starts or stop
 ./deploy/fleet.ps1 down     # simulator off, sink drains and commits on SIGTERM, then Kafka off
 ```
 
+**Replay in AWS.** `fleet.ps1 replay` runs the sink's replay mode as a one-off ECS task, reusing the
+sink's task definition, role, subnets and security group. It reads an exact offset range with
+`assign()`, never touching the live group's offsets, and writes to `replays/<id>/` (deleted after
+14 days). Athena sees the output as table `replays`, partitioned by `replay_id` (an injected
+projection, so every query names its replay). Saved query **09 Replay check** compares a replay
+with the live lake row by row (partition + offset + event id):
+
+```powershell
+./deploy/fleet.ps1 replay -LastMinutes 10
+./deploy/fleet.ps1 replay -From 2026-12-21T21:23:00Z -To 2026-12-21T21:28:00Z -Id demo-1
+```
+
+The window must still be in Kafka: retention is 24 h, and on Fargate Kafka's storage is emptied
+whenever its task restarts (see the trade-offs below).
+
 Cost-driven trade-offs, chosen on purpose:
 
 - **No NAT gateway** (about $35/month by itself). Tasks get public IPs only to pull images; security groups block all inbound traffic.

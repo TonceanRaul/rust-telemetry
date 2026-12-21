@@ -85,3 +85,30 @@ FROM telemetry.errors
 WHERE dt = cast(current_date AS varchar)
 GROUP BY 1
 ORDER BY messages DESC;
+
+-- 9) Replay check: does a replay (deploy/fleet.ps1 replay) match the live lake exactly?
+--    Replace demo-1 with your replay id. Rows are matched on Kafka partition + offset + event id,
+--    within the replay's offset and time range. Expect only_in_replay = 0 and only_in_live = 0.
+WITH r AS (
+  SELECT kafka_partition AS p, kafka_offset AS o, event_id, kafka_time AS t
+  FROM telemetry.replays
+  WHERE replay_id = 'demo-1'
+),
+b AS (
+  SELECT p, min(o) AS lo, max(o) AS hi, min(t) AS t_lo, max(t) AS t_hi FROM r GROUP BY p
+),
+l AS (
+  SELECT v.kafka_partition AS p, v.kafka_offset AS o, v.event_id
+  FROM telemetry.vehicles v
+  JOIN b ON v.kafka_partition = b.p AND v.kafka_offset BETWEEN b.lo AND b.hi
+        AND v.kafka_time BETWEEN b.t_lo AND b.t_hi
+  WHERE v.dt >= cast(current_date - interval '1' day AS varchar)
+    AND "$path" LIKE '%/ecs-p%'
+)
+SELECT
+  (SELECT count(*) FROM r) AS replay_rows,
+  (SELECT count(*) FROM l) AS live_rows,
+  (SELECT count(*) FROM r LEFT JOIN l ON r.p = l.p AND r.o = l.o AND r.event_id = l.event_id
+    WHERE l.o IS NULL) AS only_in_replay,
+  (SELECT count(*) FROM l LEFT JOIN r ON r.p = l.p AND r.o = l.o AND r.event_id = l.event_id
+    WHERE r.o IS NULL) AS only_in_live;
