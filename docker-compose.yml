@@ -69,6 +69,7 @@ services:
       KAFKA_BROKERS: kafka:29092
       OUTPUT_URL: file:///data/lake
       MAX_BATCH_AGE_SECS: "30"
+      MAX_BATCH_RECORDS: ${MAX_BATCH_RECORDS:-50000}
       # Backpressure demo only: slow every upload down (see README). 0 = off.
       UPLOAD_DELAY_MS: ${UPLOAD_DELAY_MS:-0}
       RUST_LOG: info

@@ -76,8 +76,11 @@ docker compose up -d --scale sink=3
 # Traffic burst: 10x the rate for 10 s every 60 s
 BURST_EVERY_SECS=60 docker compose up -d simulator   # or edit docker-compose.yml
 
-# Backpressure: make every upload take 3 s, then watch the sink pause and resume
-UPLOAD_DELAY_MS=3000 docker compose up -d sink && docker compose logs -f sink | grep backpressure
+# Backpressure: small batches + a store that takes 3 s per upload, so writing can't keep up.
+# The sink pauses/resumes every few seconds; lag grows, memory stays flat (docker stats).
+UPLOAD_DELAY_MS=3000 MAX_BATCH_RECORDS=200 docker compose up -d sink
+docker compose logs -f sink | grep backpressure
+curl -s localhost:19100/metrics | grep -E 'consumer_paused|consumer_lag_total|sealed_batches|inflight'
 
 # Replay a time window into replays/<id>/
 docker compose run --rm --no-deps sink sink replay --from 2026-12-20T16:27:00Z --to 2026-12-20T16:28:00Z --id demo
