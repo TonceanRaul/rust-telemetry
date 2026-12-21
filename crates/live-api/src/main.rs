@@ -12,7 +12,7 @@ mod state;
 
 use std::net::SocketAddr;
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use axum::extract::State;
@@ -25,7 +25,7 @@ use rdkafka::config::ClientConfig;
 use rdkafka::consumer::{Consumer, StreamConsumer};
 use rdkafka::Message;
 use serde_json::json;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
 use state::Fleet;
@@ -49,6 +49,11 @@ struct Args {
     /// Vehicles silent for longer than this disappear from the map.
     #[arg(long, env = "STALE_SECS", default_value_t = 60)]
     stale_secs: i64,
+    /// Exit (so ECS starts a fresh task) when Kafka has returned only errors for this long. A
+    /// client stuck on a failed DNS lookup, e.g. after a deploy replaced the broker, never
+    /// recovers on its own; a quiet topic returns no errors, so it never triggers this.
+    #[arg(long, env = "KAFKA_STALL_SECS", default_value_t = 60)]
+    kafka_stall_secs: u64,
 }
 
 #[derive(Clone)]
@@ -76,7 +81,8 @@ async fn main() -> Result<()> {
         .create()
         .context("creating Kafka consumer")?;
     consumer.subscribe(&[args.topic.as_str()])?;
-    tokio::spawn(consume(consumer, app.fleet.clone()));
+    let stall_limit = Duration::from_secs(args.kafka_stall_secs);
+    let mut consumer_task = tokio::spawn(consume(consumer, app.fleet.clone(), stall_limit));
 
     let rate_fleet = app.fleet.clone();
     tokio::spawn(async move {
@@ -95,26 +101,67 @@ async fn main() -> Result<()> {
 
     let listener = tokio::net::TcpListener::bind(args.listen).await?;
     info!(listen = %args.listen, topic = %args.topic, group = %args.group_id, "live-api started");
-    axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    let server = axum::serve(listener, router).with_graceful_shutdown(shutdown_signal());
+    tokio::select! {
+        served = server => served?,
+        // consume() only returns when Kafka is unreachable: exit non-zero so ECS replaces the task.
+        stalled = &mut consumer_task => {
+            let reason = match stalled {
+                Ok(e) => e,
+                Err(join) => anyhow::anyhow!("consumer task failed: {join}"),
+            };
+            error!(error = %reason, "kafka unreachable, exiting so the task is replaced");
+            return Err(reason);
+        }
+    }
     info!("live-api stopped");
     Ok(())
 }
 
-async fn consume(consumer: StreamConsumer, fleet: Arc<RwLock<Fleet>>) {
+/// Runs until Kafka has returned nothing but errors for `stall_limit`, then returns why.
+async fn consume(consumer: StreamConsumer, fleet: Arc<RwLock<Fleet>>, stall_limit: Duration) -> anyhow::Error {
+    let mut stall = StallDetector::new(stall_limit);
     loop {
         match consumer.recv().await {
             Ok(m) => {
+                stall.ok();
                 if let Some(payload) = m.payload() {
                     fleet.write().expect("fleet lock").apply(payload, now_ms());
                 }
             }
             Err(e) => {
                 warn!(error = %e, "kafka error");
+                if stall.error(Instant::now()) {
+                    return anyhow::anyhow!("only Kafka errors for {stall_limit:?}, last: {e}");
+                }
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
         }
+    }
+}
+
+/// Tracks an unbroken run of errors: any successful receive resets it.
+struct StallDetector {
+    limit: Duration,
+    first_error: Option<Instant>,
+}
+
+impl StallDetector {
+    fn new(limit: Duration) -> Self {
+        Self {
+            limit,
+            first_error: None,
+        }
+    }
+
+    fn ok(&mut self) {
+        self.first_error = None;
+    }
+
+    /// Records an error at `now`; true once errors have lasted `limit` with no success between.
+    fn error(&mut self, now: Instant) -> bool {
+        let since = *self.first_error.get_or_insert(now);
+        now.duration_since(since) >= self.limit
     }
 }
 
@@ -162,5 +209,22 @@ async fn shutdown_signal() {
     #[cfg(not(unix))]
     {
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stall_needs_an_unbroken_run_of_errors() {
+        let t0 = Instant::now();
+        let mut d = StallDetector::new(Duration::from_secs(60));
+        assert!(!d.error(t0));
+        assert!(!d.error(t0 + Duration::from_secs(59)));
+        d.ok(); // one success resets the run
+        assert!(!d.error(t0 + Duration::from_secs(61)));
+        assert!(!d.error(t0 + Duration::from_secs(120)));
+        assert!(d.error(t0 + Duration::from_secs(121)));
     }
 }
