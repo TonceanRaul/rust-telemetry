@@ -31,7 +31,10 @@ pub struct Sample {
     pub read_per_sec: Option<f64>,
     /// Rows the sink wrote to storage.
     pub written_per_sec: Option<f64>,
+    /// Events not yet committed (includes read-but-not-yet-uploaded ones).
     pub lag: f64,
+    /// Events still waiting in Kafka, not yet read by the sink: the backpressure backlog.
+    pub unread: f64,
     pub paused: bool,
     pub inflight: f64,
     pub waiting: f64,
@@ -121,6 +124,7 @@ impl View {
             read_per_sec,
             written_per_sec,
             lag: g("telemetry_consumer_lag_total"),
+            unread: g("telemetry_consumer_unread_total"),
             paused: g("telemetry_consumer_paused") >= 1.0,
             inflight: g("telemetry_inflight_uploads"),
             waiting: g("telemetry_sealed_batches"),

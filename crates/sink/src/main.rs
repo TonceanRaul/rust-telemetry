@@ -99,7 +99,7 @@ struct RunArgs {
     #[arg(long, env = "CONTROL_ADDR")]
     control_addr: Option<SocketAddr>,
     /// During a slow-storage demo: delay per upload.
-    #[arg(long, env = "DEMO_UPLOAD_DELAY_MS", default_value_t = 8000)]
+    #[arg(long, env = "DEMO_UPLOAD_DELAY_MS", default_value_t = 3000)]
     demo_upload_delay_ms: u64,
     /// During a slow-storage demo: records per batch (small, so batches seal often).
     #[arg(long, env = "DEMO_BATCH_RECORDS", default_value_t = 500)]
@@ -542,11 +542,26 @@ fn report_memory() {
 }
 
 /// Consumer lag = newest offset in Kafka − last committed offset. The key scaling signal.
+/// Also "unread" = newest offset − the sink's read position: what is still waiting in Kafka. Lag
+/// also counts events already read but not yet uploaded (a batch can stay open for
+/// MAX_BATCH_AGE_SECS), so unread is the clearer picture of backpressure.
 fn report_lag(consumer: Arc<KafkaConsumer>, topic: String) {
     tokio::task::spawn_blocking(move || {
         let t = Duration::from_secs(5);
         let Ok(committed) = consumer.committed(t) else { return };
-        let mut total = 0i64;
+        let positions: HashMap<i32, i64> = consumer
+            .position()
+            .map(|tpl| {
+                tpl.elements_for_topic(&topic)
+                    .iter()
+                    .filter_map(|e| match e.offset() {
+                        Offset::Offset(o) => Some((e.partition(), o)),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (mut total, mut unread_total) = (0i64, 0i64);
         for e in committed.elements_for_topic(&topic) {
             let Ok((low, high)) = consumer.fetch_watermarks(&topic, e.partition(), t) else {
                 continue;
@@ -558,8 +573,12 @@ fn report_lag(consumer: Arc<KafkaConsumer>, topic: String) {
             let lag = (high - pos).max(0);
             gauge!("telemetry_consumer_lag", "partition" => e.partition().to_string()).set(lag as f64);
             total += lag;
+            // Nothing read yet in this partition: everything since the commit is unread.
+            let read = positions.get(&e.partition()).copied().unwrap_or(pos).max(pos);
+            unread_total += (high - read).max(0);
         }
         gauge!("telemetry_consumer_lag_total").set(total as f64);
+        gauge!("telemetry_consumer_unread_total").set(unread_total as f64);
     });
 }
 

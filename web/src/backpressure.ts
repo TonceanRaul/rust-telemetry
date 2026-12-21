@@ -9,6 +9,7 @@ interface Sample {
   read_per_sec: number | null;
   written_per_sec: number | null;
   lag: number;
+  unread: number;
   paused: boolean;
   inflight: number;
   waiting: number;
@@ -36,7 +37,7 @@ interface PipelineResponse {
 const POLL_MS = 2000;
 // Categorical slots 1 and 2 of the validated default palette; status colors only with icon + label.
 const C_ARRIVING = '#257de0';
-const C_WRITTEN = '#f47230';
+const C_READ = '#f47230';
 const SVG = 'http://www.w3.org/2000/svg';
 
 let timer: number | undefined;
@@ -110,22 +111,22 @@ function render(p: PipelineResponse): void {
   const maxInflight = p.limits?.max_inflight ?? 4;
   const maxWaiting = p.limits?.max_waiting ?? 4;
   renderStatus(now, p);
-  renderDiagram(now, maxInflight, maxWaiting);
+  renderDiagram(now, samples, maxInflight, maxWaiting, p.demo?.upload_delay_ms ?? 3000);
   renderStory(now, samples, p);
   renderButton(p);
   const every = p.sample_every_secs ?? 2;
   lineChart('bp-chart-rate', samples, every, {
-    label: 'Events per second: arriving in Kafka vs written to S3',
+    label: 'Events per second: arriving in Kafka vs read by the sink',
     unit: 'events/s',
     series: [
-      { name: 'arriving in Kafka', color: C_ARRIVING, value: (s) => s.arriving_per_sec },
-      { name: 'written to S3', color: C_WRITTEN, value: (s) => s.written_per_sec },
+      { name: 'arriving', color: C_ARRIVING, value: (s) => s.arriving_per_sec },
+      { name: 'read by sink', color: C_READ, value: (s) => s.read_per_sec },
     ],
   });
   lineChart('bp-chart-lag', samples, every, {
-    label: 'Consumer lag: events waiting in Kafka',
+    label: 'Backlog: events waiting in Kafka, not yet read by the sink',
     unit: 'events',
-    series: [{ name: 'waiting in Kafka', color: C_ARRIVING, value: (s) => s.lag }],
+    series: [{ name: 'waiting', color: C_ARRIVING, value: (s) => s.unread }],
   });
   lineChart('bp-chart-mem', samples, every, {
     label: 'Sink memory (resident)',
@@ -147,21 +148,28 @@ function renderStatus(s: Sample, p: PipelineResponse): void {
     box.append(el('span', { class: 'bp-chip' }, `slow storage on · ${duration(p.demo?.remaining_secs ?? 0)} left`));
 }
 
+/** `max` boxes, plus extra ones when `n` goes past it (batches sealed by age while paused). */
 function slots(n: number, max: number, cls: string): HTMLElement {
   const row = el('div', { class: 'bp-slots' });
-  for (let i = 0; i < max; i++) row.append(el('span', { class: `bp-slot${i < n ? ` ${cls}` : ''}` }));
+  for (let i = 0; i < Math.max(n, max); i++)
+    row.append(el('span', { class: `bp-slot${i < n ? ` ${cls}` : ''}${i >= max ? ' extra' : ''}` }));
   return row;
 }
 
-function renderDiagram(s: Sample, maxInflight: number, maxWaiting: number): void {
+function renderDiagram(s: Sample, samples: Sample[], maxInflight: number, maxWaiting: number, delayMs: number): void {
   const full = s.waiting >= maxWaiting;
+  // Writes happen in bursts (one upload per batch), so show the average over the last minute.
+  const recent = samples.slice(-30).map((x) => x.written_per_sec).filter((v): v is number => v !== null);
+  const written = recent.length ? recent.reduce((a, b) => a + b, 0) / recent.length : null;
   document.getElementById('bp-diagram')!.replaceChildren(
-    stage('Kafka', `${compact(s.lag)} waiting`, 'Events wait here safely, on disk, when the sink pauses.'),
+    stage('Kafka', `${compact(s.unread)} waiting`, 'Events wait here safely, on disk, when the sink pauses.'),
     el('div', { class: `bp-arrow${s.paused ? ' stopped' : ''}` }, s.paused ? 'paused' : 'reading'),
     stage(
       'Waiting batches',
-      `${s.waiting} of ${maxWaiting}`,
-      full ? 'Full: this is what pauses reading.' : 'Sealed batches queue for an upload slot.',
+      s.waiting > maxWaiting ? `${s.waiting} (pauses at ${maxWaiting})` : `${s.waiting} of ${maxWaiting}`,
+      full
+        ? 'Full: this is what pauses reading. Open batches still seal on time, so it can briefly go past the limit.'
+        : 'Sealed batches queue for an upload slot.',
       slots(s.waiting, maxWaiting, full ? 'full' : 'on'),
       full,
     ),
@@ -172,8 +180,12 @@ function renderDiagram(s: Sample, maxInflight: number, maxWaiting: number): void
       'At most this many uploads at once.',
       slots(s.inflight, maxInflight, 'on'),
     ),
-    el('div', { class: 'bp-arrow' }, s.written_per_sec ? `${fmt(s.written_per_sec)}/s` : 'write'),
-    stage('S3 data lake', s.demo ? 'slow on purpose' : 'normal speed', s.demo ? 'Every upload waits 8 s.' : 'Uploads take well under a second.'),
+    el('div', { class: 'bp-arrow' }, written === null ? 'write' : `${compact(written)}/s avg`),
+    stage(
+      'S3 data lake',
+      s.demo ? 'slow on purpose' : 'normal speed',
+      s.demo ? `Every upload waits ${fmt(delayMs / 1000)} s.` : 'Uploads take well under a second; each batch is one upload.',
+    ),
   );
 }
 
@@ -191,19 +203,20 @@ function stage(title: string, value: string, hint: string, extra?: HTMLElement, 
 function renderStory(s: Sample, samples: Sample[], p: PipelineResponse): void {
   const memory = samples.map((x) => x.memory_mb).filter((m): m is number => m !== null);
   const memRange = memory.length ? `${fmt(Math.min(...memory))}–${fmt(Math.max(...memory))} MB` : 'n/a';
+  const delay = fmt((p.demo?.upload_delay_ms ?? 3000) / 1000);
   let text: string;
   if (s.demo && s.paused) {
     text =
-      `Storage is slow on purpose (${fmt((p.demo?.upload_delay_ms ?? 8000) / 1000)} s per upload). All upload slots are busy ` +
+      `Storage is slow on purpose (${delay} s per upload). All upload slots are busy ` +
       `and the waiting queue is full, so the sink paused reading. New events pile up in Kafka ` +
-      `(${compact(s.lag)} waiting) instead of in the sink's memory (${memRange} over this window).`;
+      `(${compact(s.unread)} waiting) instead of in the sink's memory, which stays bounded (${memRange} over this window).`;
   } else if (s.demo) {
     text =
       'Storage is slow on purpose. A slot just freed up, so the sink reads again until the queue fills ' +
       'and it pauses once more. It keeps alternating like this: that is backpressure.';
-  } else if (s.lag > 5 * Math.max(s.arriving_per_sec, 100)) {
+  } else if (s.unread > 5 * Math.max(s.arriving_per_sec, 100)) {
     text =
-      `Storage is fast again. The sink is catching up on the backlog (${compact(s.lag)} events), ` +
+      `Storage is fast again. The sink is catching up on the backlog (${compact(s.unread)} events), ` +
       'writing faster than events arrive. Nothing was lost: every event waited in Kafka.';
   } else {
     text =
@@ -230,13 +243,13 @@ function renderButton(p: PipelineResponse): void {
   } else {
     button.disabled = false;
     if (!note.textContent || note.textContent.startsWith('Recovering') || note.textContent.startsWith('Slow storage is on'))
-      note.textContent = `Makes every upload take ${fmt((d.upload_delay_ms ?? 8000) / 1000)} s for ${duration(d.duration_secs)}. Safe: no data is lost.`;
+      note.textContent = `Makes every upload take ${fmt((d.upload_delay_ms ?? 3000) / 1000)} s for ${duration(d.duration_secs)}. Safe: no data is lost.`;
   }
 }
 
 function renderTable(samples: Sample[]): void {
   const rows = samples.slice(-15).reverse();
-  const head = ['time', 'arriving/s', 'written/s', 'lag', 'paused', 'uploading', 'waiting', 'memory MB', 'slow storage'];
+  const head = ['time', 'arriving/s', 'read/s', 'written/s', 'unread', 'uncommitted', 'paused', 'uploading', 'waiting', 'memory MB', 'slow storage'];
   document.getElementById('bp-table')!.replaceChildren(
     el(
       'table',
@@ -251,7 +264,9 @@ function renderTable(samples: Sample[]): void {
             {},
             el('td', {}, new Date(s.t_ms).toLocaleTimeString()),
             el('td', {}, fmt(s.arriving_per_sec)),
+            el('td', {}, fmt(s.read_per_sec)),
             el('td', {}, fmt(s.written_per_sec)),
+            el('td', {}, fmt(s.unread)),
             el('td', {}, fmt(s.lag)),
             el('td', {}, s.paused ? 'yes' : 'no'),
             el('td', {}, fmt(s.inflight)),

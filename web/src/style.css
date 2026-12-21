@@ -107,6 +107,7 @@ th { color: var(--muted); font-weight: 500; }
 .bp-slot { width: 22px; height: 22px; border-radius: 4px; border: 1px solid #cbd5e1; background: var(--bg); }
 .bp-slot.on { background: var(--accent); border-color: var(--accent); }
 .bp-slot.full { background: #fbb315; border-color: #d97706; }
+.bp-slot.extra { border-style: dashed; }
 .bp-arrow { align-self: center; font-size: 0.75rem; color: var(--muted); white-space: nowrap; }
 .bp-arrow::after { content: ' →'; font-size: 1rem; }
 .bp-arrow.stopped { color: #b45309; font-weight: 600; }

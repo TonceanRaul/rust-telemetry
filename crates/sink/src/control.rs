@@ -104,7 +104,7 @@ mod tests {
 
     fn control() -> Control {
         Control::new(DemoConfig {
-            upload_delay: Duration::from_secs(8),
+            upload_delay: Duration::from_secs(3),
             batch_records: 500,
             max_secs: 120,
             max_inflight: 4,

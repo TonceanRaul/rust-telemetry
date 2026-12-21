@@ -181,10 +181,11 @@ export class Runtime extends Construct {
         RUST_LOG: 'info',
         EMF_METRICS: 'true', // one CloudWatch metrics line every 10 s (namespace RustTelemetry)
         // Demo control API for the web app's slow-storage button (only live-api may connect).
-        // During a demo: 8 s per upload and 500-record batches, so uploads fall behind and the
-        // sink pauses; it ends by itself after at most 2 minutes (live-api asks for 120 s).
+        // During a demo: 3 s per upload (a batch is 2 files, so ~6 s per batch) and 500-record
+        // batches (~1 batch/s at 500 events/s), so 4 upload slots can't keep up: the queue fills,
+        // the sink pauses, a slot frees, it resumes, and so on. Ends by itself after 2 minutes.
         CONTROL_ADDR: '0.0.0.0:9101',
-        DEMO_UPLOAD_DELAY_MS: '8000',
+        DEMO_UPLOAD_DELAY_MS: '3000',
         DEMO_BATCH_RECORDS: '500',
         DEMO_MAX_SECS: '120',
       },

@@ -94,8 +94,9 @@
           </details>
           <p class="muted small">
             Sampled every 2 s from the sink's own metrics (live-api reads them over the private network).
-            Last 10 minutes. What to look for during a slowdown: the waiting queue fills, the sink pauses,
-            lag climbs, and memory stays flat. Afterwards lag drops back to zero: nothing was lost.
+            Last 10 minutes. What to look for during a slowdown: the waiting queue fills, the sink pauses
+            (reads drop to zero), the backlog in Kafka climbs, and memory stays bounded. Afterwards the sink
+            reads faster than events arrive until the backlog is gone: nothing was lost.
           </p>
         </div>
       </section>
