@@ -141,6 +141,12 @@ export class Web extends Construct {
       methods: [apigwv2.HttpMethod.GET],
       integration: new integrations.HttpServiceDiscoveryIntegration('LiveApi', props.liveApiDiscovery, { vpcLink }),
     });
+    // The backpressure demo button (live-api enforces the 2-minute length and the cooldown).
+    this.api.addRoutes({
+      path: '/api/demo/slow-storage',
+      methods: [apigwv2.HttpMethod.POST],
+      integration: new integrations.HttpServiceDiscoveryIntegration('LiveApiDemo', props.liveApiDiscovery, { vpcLink }),
+    });
     this.api.addRoutes({
       path: '/api/history/{view}',
       methods: [apigwv2.HttpMethod.GET],
@@ -240,6 +246,15 @@ export class Web extends Construct {
       },
       additionalBehaviors: {
         'api/history/*': apiBehavior(Duration.minutes(5), 'History'),
+        // POST, never cached: the slow-storage button.
+        'api/demo/*': {
+          origin: apiOrigin,
+          viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+          allowedMethods: cloudfront.AllowedMethods.ALLOW_ALL,
+          cachePolicy: cloudfront.CachePolicy.CACHING_DISABLED,
+          originRequestPolicy: cloudfront.OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
+          responseHeadersPolicy: headers,
+        },
         'api/*': apiBehavior(Duration.seconds(1), 'Live'),
       },
     });

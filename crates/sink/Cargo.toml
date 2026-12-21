@@ -21,6 +21,7 @@ parquet = { version = "56", default-features = false, features = ["arrow", "zstd
 object_store = { version = "0.12", features = ["aws"] }
 url = "2"
 metrics = "0.24"
+axum = "0.8" # demo control API (control.rs)
 metrics-exporter-prometheus = "0.17"
 
 [dev-dependencies]

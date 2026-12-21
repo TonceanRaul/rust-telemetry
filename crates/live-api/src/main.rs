@@ -7,7 +7,10 @@
 //!   GET /api/vehicles   latest position and state of every vehicle seen in the last STALE_SECS
 //!   GET /api/stats      fleet totals: statuses, low batteries, hot motors, events/s
 //!   GET /api/health     liveness
+//!   GET /api/pipeline   the sink's backpressure state over the last 10 minutes (pipeline.rs)
+//!   POST /api/demo/slow-storage   slow the sink's uploads down for 2 minutes (with a cooldown)
 
+mod pipeline;
 mod state;
 
 use std::net::SocketAddr;
@@ -16,9 +19,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use axum::extract::State;
-use axum::http::header;
+use axum::http::{header, StatusCode};
 use axum::response::IntoResponse;
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use clap::Parser;
 use rdkafka::config::ClientConfig;
@@ -28,6 +31,7 @@ use serde_json::json;
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
+use pipeline::{SharedView, SinkUrls};
 use state::Fleet;
 
 #[derive(Parser, Debug)]
@@ -54,12 +58,21 @@ struct Args {
     /// recovers on its own; a quiet topic returns no errors, so it never triggers this.
     #[arg(long, env = "KAFKA_STALL_SECS", default_value_t = 60)]
     kafka_stall_secs: u64,
+    /// The sink's Prometheus endpoint, e.g. http://sink.telemetry.internal:9100/metrics.
+    /// With SINK_CONTROL_URL, enables the backpressure view; unset = disabled.
+    #[arg(long, env = "SINK_METRICS_URL")]
+    sink_metrics_url: Option<String>,
+    /// The sink's demo control API, e.g. http://sink.telemetry.internal:9101.
+    #[arg(long, env = "SINK_CONTROL_URL")]
+    sink_control_url: Option<String>,
 }
 
 #[derive(Clone)]
 struct App {
     fleet: Arc<RwLock<Fleet>>,
     stale_ms: i64,
+    view: SharedView,
+    sink: Option<SinkUrls>,
 }
 
 #[tokio::main]
@@ -69,7 +82,15 @@ async fn main() -> Result<()> {
     let app = App {
         fleet: Arc::default(),
         stale_ms: args.stale_secs * 1000,
+        view: SharedView::default(),
+        sink: match (args.sink_metrics_url.clone(), args.sink_control_url.clone()) {
+            (Some(metrics), Some(control)) => Some(SinkUrls { metrics, control }),
+            _ => None,
+        },
     };
+    if let Some(urls) = app.sink.clone() {
+        pipeline::spawn_sampler(urls, app.fleet.clone(), app.view.clone());
+    }
 
     let consumer: StreamConsumer = ClientConfig::new()
         .set("bootstrap.servers", &args.brokers)
@@ -97,6 +118,8 @@ async fn main() -> Result<()> {
         .route("/api/vehicles", get(vehicles))
         .route("/api/stats", get(stats))
         .route("/api/health", get(|| async { "ok" }))
+        .route("/api/pipeline", get(pipeline_view))
+        .route("/api/demo/slow-storage", post(slow_storage))
         .with_state(app);
 
     let listener = tokio::net::TcpListener::bind(args.listen).await?;
@@ -178,6 +201,23 @@ async fn vehicles(State(app): State<App>) -> impl IntoResponse {
 async fn stats(State(app): State<App>) -> impl IntoResponse {
     let s = app.fleet.read().expect("fleet lock").stats(now_ms(), app.stale_ms);
     (CACHE_1S, Json(s))
+}
+
+async fn pipeline_view(State(app): State<App>) -> impl IntoResponse {
+    let body = match app.sink {
+        Some(_) => app.view.read().expect("view lock").to_json(std::time::Instant::now()),
+        None => json!({ "available": false, "error": "backpressure view not configured" }),
+    };
+    (CACHE_1S, Json(body))
+}
+
+async fn slow_storage(State(app): State<App>) -> impl IntoResponse {
+    let (status, body) = match &app.sink {
+        Some(urls) => pipeline::start_demo(urls, &app.view).await,
+        None => (503, json!({ "error": "backpressure demo not configured" })),
+    };
+    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (status, [(header::CACHE_CONTROL, "no-store")], Json(body))
 }
 
 fn now_ms() -> i64 {

@@ -16,3 +16,5 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 axum = "0.8"
+# Plain-HTTP client for the sink's metrics and control API (private network, no TLS needed).
+reqwest = { version = "0.12", default-features = false, features = ["json"] }

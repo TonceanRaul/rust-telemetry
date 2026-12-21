@@ -287,6 +287,11 @@ impl Pipeline {
         Ok(commit.map(|o| vec![(c.partition, o)]).unwrap_or_default())
     }
 
+    /// Changes the batch size for records that arrive from now on (slow-storage demo).
+    pub fn set_max_records(&mut self, max_records: usize) {
+        self.limits.max_records = max_records.max(1);
+    }
+
     /// True when the sealed queue is full: the caller should pause consumption.
     pub fn should_pause(&self) -> bool {
         self.sealed.len() >= self.limits.max_sealed

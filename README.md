@@ -99,6 +99,8 @@ docker compose run --rm --no-deps sink sink replay --from 2026-12-20T16:27:00Z -
 | `MAX_SEALED_BATCHES` | 4 | Waiting batches before consumption pauses |
 | `METRICS_ADDR` | `0.0.0.0:9100` | Prometheus endpoint |
 | `UPLOAD_DELAY_MS` | 0 | **Testing only**: delay every upload (a deliberately slow store) to trigger backpressure |
+| `CONTROL_ADDR` | unset | Demo control API for the web app's slow-storage button (e.g. `0.0.0.0:9101`); unset = off |
+| `DEMO_UPLOAD_DELAY_MS` / `DEMO_BATCH_RECORDS` / `DEMO_MAX_SECS` | 8000 / 500 / 300 | Upload delay, batch size and longest allowed run during a demo |
 | `LOG_FORMAT` | text | `json` for structured logs (CloudWatch) |
 
 Simulator: `VEHICLES`, `RATE`, `BURST_EVERY_SECS`, `BURST_SECS`, `BURST_MULTIPLIER`, `MALFORMED_PCT`, `LATE_PCT`, `DUPLICATE_PCT`, `MAX_EVENTS`.
@@ -221,6 +223,14 @@ browser ◀─ CloudFront (+ S3 site) ◀────── API Gateway (VPC lin
 - **History**: four fixed queries (summary, readings by hour, status mix, hottest motors) over the
   last 7 days of partitions; each scans a few MB. Cost is bounded by the workgroup's 1 GiB limit,
   API throttling (20 req/s) and caching in CloudFront and the Lambda.
+- **Backpressure** tab: the sink's state live, sampled every 2 s and kept for 10 minutes. It shows
+  FLOWING or PAUSED, the waiting queue and upload slots, lag, memory, and events arriving vs written.
+  Its **"Slow down storage for 2 minutes"** button lets anyone watch backpressure happen. It goes
+  `POST /api/demo/slow-storage` → live-api → the sink's control API (`CONTROL_ADDR`, port 9101; the
+  security group admits only live-api). For 2 minutes every upload waits 8 s and batches hold 500
+  records, so the queue fills and the sink pauses. Lag climbs while memory stays flat; afterwards the
+  sink catches up. The demo always ends by itself, and live-api allows one every 5 minutes. A public
+  button is safe here: the worst case is a pipeline that falls behind for a while, with no data lost.
 - When the fleet is stopped the map shows a banner (API Gateway has no instance to route to) and the
   History tab keeps working from S3.
 - Local development: `cd web; $env:API_ORIGIN="<SiteUrl>"; npm run dev` (proxies `/api` to AWS).

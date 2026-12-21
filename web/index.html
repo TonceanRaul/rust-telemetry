@@ -17,6 +17,7 @@
       <nav class="tabs" role="tablist">
         <button role="tab" data-tab="live" aria-selected="true">Live map</button>
         <button role="tab" data-tab="history" aria-selected="false">History</button>
+        <button role="tab" data-tab="backpressure" aria-selected="false">Backpressure</button>
         <button role="tab" data-tab="about" aria-selected="false">How it works</button>
       </nav>
     </header>
@@ -58,6 +59,45 @@
           </div>
         </div>
         <p class="muted small" id="hist-footer"></p>
+      </section>
+
+      <section id="tab-backpressure" class="tab backpressure" role="tabpanel" hidden>
+        <div class="bp-head">
+          <div>
+            <h2>Backpressure, live</h2>
+            <p class="muted">
+              The sink reads events from Kafka, groups them into batches and uploads them to S3. When uploads
+              can't keep up, it doesn't hoard events in memory: it <strong>pauses reading</strong>, and the
+              events wait safely in Kafka until there is room again.
+            </p>
+          </div>
+          <div class="bp-control">
+            <button id="bp-trigger" class="bp-button" disabled>Slow down storage for 2 minutes</button>
+            <p id="bp-trigger-note" class="muted small" aria-live="polite"></p>
+          </div>
+        </div>
+
+        <p id="bp-offline" class="panel muted" hidden></p>
+
+        <div id="bp-body" hidden>
+          <div id="bp-status" class="bp-status" aria-live="polite"></div>
+          <div id="bp-diagram" class="bp-diagram" aria-label="Pipeline state"></div>
+          <p id="bp-story" class="panel bp-story" aria-live="polite"></p>
+          <div class="bp-charts">
+            <div class="panel chart" id="bp-chart-rate"></div>
+            <div class="panel chart" id="bp-chart-lag"></div>
+            <div class="panel chart" id="bp-chart-mem"></div>
+          </div>
+          <details class="panel">
+            <summary>Data table (last 15 samples, newest first)</summary>
+            <div id="bp-table"></div>
+          </details>
+          <p class="muted small">
+            Sampled every 2 s from the sink's own metrics (live-api reads them over the private network).
+            Last 10 minutes. What to look for during a slowdown: the waiting queue fills, the sink pauses,
+            lag climbs, and memory stays flat. Afterwards lag drops back to zero: nothing was lost.
+          </p>
+        </div>
       </section>
 
       <section id="tab-about" class="tab about" role="tabpanel" hidden>

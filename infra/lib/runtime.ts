@@ -69,6 +69,9 @@ export class Runtime extends Construct {
     kafkaSg.addIngressRule(sinkSg, ec2.Port.tcp(9092), 'sink to kafka');
     kafkaSg.addIngressRule(simSg, ec2.Port.tcp(9092), 'simulator to kafka');
     kafkaSg.addIngressRule(this.liveApiSg, ec2.Port.tcp(9092), 'live-api to kafka');
+    // Backpressure view: live-api reads the sink's metrics (9100) and relays the demo button to the
+    // sink's control API (9101). Nothing else can reach these ports.
+    sinkSg.addIngressRule(this.liveApiSg, ec2.Port.tcpRange(9100, 9101), 'live-api to sink metrics + demo control');
     this.vpc = vpc;
 
     const logGroup = (name: string): logs.LogGroup =>
@@ -177,6 +180,13 @@ export class Runtime extends Construct {
         LOG_FORMAT: 'json',
         RUST_LOG: 'info',
         EMF_METRICS: 'true', // one CloudWatch metrics line every 10 s (namespace RustTelemetry)
+        // Demo control API for the web app's slow-storage button (only live-api may connect).
+        // During a demo: 8 s per upload and 500-record batches, so uploads fall behind and the
+        // sink pauses; it ends by itself after at most 2 minutes (live-api asks for 120 s).
+        CONTROL_ADDR: '0.0.0.0:9101',
+        DEMO_UPLOAD_DELAY_MS: '8000',
+        DEMO_BATCH_RECORDS: '500',
+        DEMO_MAX_SECS: '120',
       },
       // Time for the graceful drain (seal, upload, commit) after SIGTERM; must exceed DRAIN_TIMEOUT_SECS.
       stopTimeout: Duration.seconds(60),
@@ -191,6 +201,8 @@ export class Runtime extends Construct {
       securityGroups: [sinkSg],
       minHealthyPercent: 0,
       circuitBreaker: { enable: true, rollback: true },
+      // sink.telemetry.internal: how live-api finds the sink's metrics and demo control API.
+      cloudMapOptions: { name: 'sink', dnsRecordType: sd.DnsRecordType.A, dnsTtl: Duration.seconds(10) },
     });
 
     // ---------- Simulator ----------
@@ -240,6 +252,8 @@ export class Runtime extends Construct {
         KAFKA_BROKERS: KAFKA_BOOTSTRAP,
         TOPIC,
         GROUP_ID: 'live-api',
+        SINK_METRICS_URL: `http://sink.${NAMESPACE}:9100/metrics`,
+        SINK_CONTROL_URL: `http://sink.${NAMESPACE}:9101`,
         LOG_FORMAT: 'json',
         RUST_LOG: 'info',
       },

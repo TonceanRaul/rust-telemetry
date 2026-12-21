@@ -4,8 +4,9 @@
 //! For s3://, credentials and region come from the standard AWS environment
 //! (AWS_REGION, ECS task role / EC2 instance profile, or AWS_ACCESS_KEY_ID etc. for local tests).
 //!
-//! A non-zero `upload_delay` wraps the store so every upload first sleeps that long: a deliberately
-//! slow store, to trigger backpressure in tests and demos. Never set it in production.
+//! The sink always writes through a throttle whose upload delay can change at runtime (zero, the
+//! normal case, means no delay). A non-zero delay is a deliberately slow store: it is how
+//! backpressure is tested (UPLOAD_DELAY_MS) and demoed (the web app's slow-storage button).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,16 +20,21 @@ use object_store::throttle::{ThrottleConfig, ThrottledStore};
 use object_store::ObjectStore;
 use url::Url;
 
-pub fn open(url: &str, upload_delay: Duration) -> Result<(Arc<dyn ObjectStore>, Path)> {
-    let (store, prefix) = open_plain(url)?;
-    if upload_delay.is_zero() {
-        return Ok((store, prefix));
-    }
-    let slow = ThrottleConfig {
+/// The real store behind an adjustable upload delay.
+pub type Store = ThrottledStore<Arc<dyn ObjectStore>>;
+
+pub fn open(url: &str, upload_delay: Duration) -> Result<(Arc<Store>, Path)> {
+    let (inner, prefix) = open_plain(url)?;
+    let config = ThrottleConfig {
         wait_put_per_call: upload_delay,
         ..ThrottleConfig::default()
     };
-    Ok((Arc::new(ThrottledStore::new(store, slow)), prefix))
+    Ok((Arc::new(ThrottledStore::new(inner, config)), prefix))
+}
+
+/// Changes the delay for uploads that start from now on.
+pub fn set_upload_delay(store: &Store, delay: Duration) {
+    store.config_mut(|c| c.wait_put_per_call = delay);
 }
 
 fn open_plain(url: &str) -> Result<(Arc<dyn ObjectStore>, Path)> {

@@ -4,6 +4,7 @@
 //!   sink replay   re-read a time range into replays/<id>/ without touching the live group
 
 mod batch;
+mod control;
 mod emf;
 mod kafka;
 mod pipeline;
@@ -94,6 +95,18 @@ struct RunArgs {
     /// On shutdown, how long to wait for in-flight uploads before giving up (data is then re-read).
     #[arg(long, env = "DRAIN_TIMEOUT_SECS", default_value_t = 30)]
     drain_timeout_secs: u64,
+    /// Demo control API (see control.rs), e.g. 0.0.0.0:9101. Unset = disabled.
+    #[arg(long, env = "CONTROL_ADDR")]
+    control_addr: Option<SocketAddr>,
+    /// During a slow-storage demo: delay per upload.
+    #[arg(long, env = "DEMO_UPLOAD_DELAY_MS", default_value_t = 8000)]
+    demo_upload_delay_ms: u64,
+    /// During a slow-storage demo: records per batch (small, so batches seal often).
+    #[arg(long, env = "DEMO_BATCH_RECORDS", default_value_t = 500)]
+    demo_batch_records: usize,
+    /// Longest demo allowed.
+    #[arg(long, env = "DEMO_MAX_SECS", default_value_t = 300)]
+    demo_max_secs: u64,
 }
 
 #[derive(Args, Debug)]
@@ -122,7 +135,7 @@ impl Common {
         }
     }
 
-    fn open_store(&self) -> Result<(Arc<dyn object_store::ObjectStore>, object_store::path::Path)> {
+    fn open_store(&self) -> Result<(Arc<storage::Store>, object_store::path::Path)> {
         let delay = Duration::from_millis(self.upload_delay_ms);
         if !delay.is_zero() {
             warn!(
@@ -197,11 +210,38 @@ async fn run(a: RunArgs, mut emf: Option<emf::Emf>) -> Result<()> {
     consumer.subscribe(&[c.topic.as_str()])?;
     info!(topic = %c.topic, group = %a.group_id, output = %c.output_url, limits = ?c.limits(), "sink started");
 
-    let (mut pipe, mut done_rx) = Pipeline::new(parts, c.limits(), store, prefix, &c.source_id);
+    let limits = c.limits();
+    let control = a.control_addr.map(|addr| {
+        let ctl = control::Control::new(control::DemoConfig {
+            upload_delay: Duration::from_millis(a.demo_upload_delay_ms),
+            batch_records: a.demo_batch_records.max(1),
+            max_secs: a.demo_max_secs.max(1),
+            max_inflight: limits.max_inflight,
+            max_sealed: limits.max_sealed,
+        });
+        let server = ctl.clone();
+        tokio::spawn(async move {
+            if let Err(e) = control::serve(addr, server).await {
+                warn!(error = %e, "demo control API stopped");
+            }
+        });
+        ctl
+    });
+    let normal = Demo {
+        upload_delay: Duration::from_millis(c.upload_delay_ms),
+        batch_records: limits.max_records,
+    };
+    let mut demo_on = false;
+    gauge!("telemetry_demo_slow_storage").set(0.0);
+
+    let (mut pipe, mut done_rx) = Pipeline::new(parts, limits, store.clone(), prefix, &c.source_id);
     let mut seal_tick = interval(Duration::from_secs(1));
     seal_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut report_tick = interval(Duration::from_secs(10));
     report_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    // Lag and memory every 2 s: the web app's backpressure view plots them live.
+    let mut lag_tick = interval(Duration::from_secs(2));
+    lag_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let shutdown = shutdown_signal();
     tokio::pin!(shutdown);
 
@@ -216,10 +256,31 @@ async fn run(a: RunArgs, mut emf: Option<emf::Emf>) -> Result<()> {
                 let commits = pipe.on_completion(done)?;
                 commit(&consumer, &c.topic, &commits, CommitMode::Async);
             }
-            _ = seal_tick.tick() => pipe.seal_expired(),
+            _ = seal_tick.tick() => {
+                pipe.seal_expired();
+                // Turn a slow-storage demo on or off (it always ends by itself; see control.rs).
+                let want = control.as_ref().is_some_and(|ctl| ctl.active(std::time::Instant::now()));
+                if want != demo_on {
+                    demo_on = want;
+                    let mode = match (&control, want) {
+                        (Some(ctl), true) => Demo {
+                            upload_delay: ctl.config.upload_delay,
+                            batch_records: ctl.config.batch_records,
+                        },
+                        _ => normal,
+                    };
+                    storage::set_upload_delay(&store, mode.upload_delay);
+                    pipe.set_max_records(mode.batch_records);
+                    gauge!("telemetry_demo_slow_storage").set(if want { 1.0 } else { 0.0 });
+                    info!(on = want, delay_ms = mode.upload_delay.as_millis() as u64, batch_records = mode.batch_records, "demo: slow storage");
+                }
+            }
+            _ = lag_tick.tick() => {
+                report_lag(consumer.clone(), c.topic.clone());
+                report_memory();
+            }
             _ = report_tick.tick() => {
                 pipe.log_stats();
-                report_lag(consumer.clone(), c.topic.clone());
                 // Lag is refreshed in the background, so this line carries the previous tick's lag.
                 if let Some(e) = emf.as_mut() { e.report(); }
             }
@@ -455,6 +516,27 @@ fn check_positions(consumer: &KafkaConsumer, topic: &str, stop: &HashMap<i32, i6
             if o >= *end && remaining.remove(&e.partition()) {
                 pause_partition(consumer, topic, e.partition());
             }
+        }
+    }
+}
+
+/// Upload delay and batch size: the normal values, or a slow-storage demo's.
+#[derive(Clone, Copy)]
+struct Demo {
+    upload_delay: Duration,
+    batch_records: usize,
+}
+
+/// Resident memory of this process (Linux), so "memory stays flat under backpressure" is visible.
+fn report_memory() {
+    #[cfg(target_os = "linux")]
+    if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+        let kib = status
+            .lines()
+            .find_map(|l| l.strip_prefix("VmRSS:"))
+            .and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<f64>().ok());
+        if let Some(kib) = kib {
+            gauge!("telemetry_process_resident_bytes").set(kib * 1024.0);
         }
     }
 }
