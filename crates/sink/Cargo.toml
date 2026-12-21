@@ -25,3 +25,5 @@ metrics-exporter-prometheus = "0.17"
 
 [dev-dependencies]
 bytes = "1"
+# Integration tests start a real Kafka broker in Docker (tests/backpressure.rs).
+testcontainers-modules = { version = "0.16", features = ["kafka"] }

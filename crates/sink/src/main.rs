@@ -79,6 +79,10 @@ struct Common {
     /// Also print a CloudWatch Embedded Metric Format line every 10 s (enabled on ECS).
     #[arg(long, env = "EMF_METRICS", default_value_t = false)]
     emf_metrics: bool,
+    /// Testing only: make every upload wait this long first (a deliberately slow store), to
+    /// trigger backpressure. See crates/sink/tests/backpressure.rs.
+    #[arg(long, env = "UPLOAD_DELAY_MS", default_value_t = 0)]
+    upload_delay_ms: u64,
 }
 
 #[derive(Args, Debug)]
@@ -116,6 +120,17 @@ impl Common {
             max_inflight: self.max_inflight_uploads.max(1),
             max_sealed: self.max_sealed_batches.max(1),
         }
+    }
+
+    fn open_store(&self) -> Result<(Arc<dyn object_store::ObjectStore>, object_store::path::Path)> {
+        let delay = Duration::from_millis(self.upload_delay_ms);
+        if !delay.is_zero() {
+            warn!(
+                delay_ms = self.upload_delay_ms,
+                "UPLOAD_DELAY_MS set: every upload is slowed down (testing only)"
+            );
+        }
+        storage::open(&self.output_url, delay)
     }
 
     fn kafka_config(&self) -> ClientConfig {
@@ -166,7 +181,7 @@ async fn main() -> Result<()> {
 
 async fn run(a: RunArgs, mut emf: Option<emf::Emf>) -> Result<()> {
     let c = &a.common;
-    let (store, prefix) = storage::open(&c.output_url)?;
+    let (store, prefix) = c.open_store()?;
     let parts = SharedPartitions::default();
     let paused = Arc::new(AtomicBool::new(false));
     let consumer: Arc<KafkaConsumer> = Arc::new(
@@ -241,7 +256,7 @@ async fn replay(a: ReplayArgs) -> Result<()> {
             .unwrap_or_else(|| Utc::now().format("%Y%m%dT%H%M%SZ").to_string());
     let from_ms = parse_time(&a.from)?;
     let to_ms = a.to.as_deref().map(parse_time).transpose()?;
-    let (store, base) = storage::open(&c.output_url)?;
+    let (store, base) = c.open_store()?;
     let prefix = base.child("replays").child(id.as_str());
     let parts = SharedPartitions::default();
     let paused = Arc::new(AtomicBool::new(false));

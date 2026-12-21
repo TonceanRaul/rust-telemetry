@@ -30,7 +30,7 @@ flowchart LR
 |---|---|
 | **No data loss** (at-least-once) | Auto-commit is off. Offsets are committed **only after** every batch up to that offset is written. Uploads may finish out of order; the commit never skips an unfinished batch ([pipeline.rs](crates/sink/src/pipeline.rs)) |
 | **No duplicate files after a crash** | Each file is named after its Kafka offset range (`p003-<first>-<last>.parquet`). Re-processing after a crash **overwrites** the same object instead of adding a copy |
-| **Bounded memory and backpressure** | At most `MAX_INFLIGHT_UPLOADS` uploads and `MAX_SEALED_BATCHES` waiting batches. When the queue is full the consumer **pauses** its partitions but keeps polling, so the group doesn't kick it out (blocking instead would trigger `max.poll.interval.ms`) |
+| **Bounded memory and backpressure** | At most `MAX_INFLIGHT_UPLOADS` uploads and `MAX_SEALED_BATCHES` waiting batches. When the queue is full the consumer **pauses** its partitions but keeps polling, so the group doesn't kick it out (blocking instead would trigger `max.poll.interval.ms`). Proven against real Kafka in CI ([tests/backpressure.rs](crates/sink/tests/backpressure.rs)) |
 | **Safe rebalances** | On revoke, the rebalance callback synchronously drops uncommitted state; the new owner re-reads it. Each partition assignment has an *epoch*, so uploads from a stale epoch are never committed ([kafka.rs](crates/sink/src/kafka.rs)) |
 | **Poison messages don't stall a partition** | Invalid JSON, out-of-range values or an unknown `schema_version` go to `errors/…jsonl` together with the raw bytes and the reason, committed in the same cycle |
 | **Correct time partitions** | `dt=`/`hour=` come from **event time**, so late events land in the hour they happened |
@@ -41,6 +41,7 @@ flowchart LR
 
 - **Crash test.** The sink was `SIGKILL`ed mid-stream and restarted. It then re-read about 33k uncommitted records and caught up in roughly 4 s. **Every one of 129,419 offsets** across all 6 partitions is present in storage **exactly once** (no gaps, no overlaps).
 - **Faults are routed, not dropped.** Malformed events land in `errors/` and late events land in earlier hour partitions. The simulator's intentional duplicates are visible (`count(*)` vs `count(distinct event_id)`) and can be removed with `event_id`.
+- **Backpressure (automated, runs in CI).** A real Kafka broker in Docker (Testcontainers), the real `sink` binary, and a store that delays every upload by 400 ms. With a 3,000-record backlog the sink pauses and resumes, never exceeds 2 uploads in flight or 2 waiting batches, writes 30 files whose offset ranges tile every partition with no gaps or overlaps, and commits every offset. Run it locally with `cargo test -p sink --test backpressure -- --ignored` (needs Docker).
 - **Replay.** One minute of history (57,777 offsets) was re-processed into `replays/demo-1min/`: 57,657 valid rows and 120 errors, which accounts for every offset.
 
 ## Run it locally
@@ -75,6 +76,9 @@ docker compose up -d --scale sink=3
 # Traffic burst: 10x the rate for 10 s every 60 s
 BURST_EVERY_SECS=60 docker compose up -d simulator   # or edit docker-compose.yml
 
+# Backpressure: make every upload take 3 s, then watch the sink pause and resume
+UPLOAD_DELAY_MS=3000 docker compose up -d sink && docker compose logs -f sink | grep backpressure
+
 # Replay a time window into replays/<id>/
 docker compose run --rm --no-deps sink sink replay --from 2026-12-20T16:27:00Z --to 2026-12-20T16:28:00Z --id demo
 ```
@@ -91,6 +95,7 @@ docker compose run --rm --no-deps sink sink replay --from 2026-12-20T16:27:00Z -
 | `MAX_INFLIGHT_UPLOADS` | 4 | Concurrent uploads |
 | `MAX_SEALED_BATCHES` | 4 | Waiting batches before consumption pauses |
 | `METRICS_ADDR` | `0.0.0.0:9100` | Prometheus endpoint |
+| `UPLOAD_DELAY_MS` | 0 | **Testing only**: delay every upload (a deliberately slow store) to trigger backpressure |
 | `LOG_FORMAT` | text | `json` for structured logs (CloudWatch) |
 
 Simulator: `VEHICLES`, `RATE`, `BURST_EVERY_SECS`, `BURST_SECS`, `BURST_MULTIPLIER`, `MALFORMED_PCT`, `LATE_PCT`, `DUPLICATE_PCT`, `MAX_EVENTS`.
@@ -226,6 +231,6 @@ browser ◀─ CloudFront (+ S3 site) ◀────── API Gateway (VPC lin
 - [x] **Web app**: live map (second consumer group) and lake history (Athena), on CloudFront
 - [ ] Kafka on AWS (MSK Serverless with IAM auth, or self-managed on EC2 to save cost)
 - [x] **Graviton**: ARM64 images built natively in CI, about 20% cheaper on Fargate
-- [ ] Integration tests with Testcontainers (real Kafka); a backpressure demo with a throttled store
+- [x] **Backpressure, proven**: integration test with Testcontainers (real Kafka) and a throttled store, in CI
 - [ ] Compaction job for small files; optional Apache Iceberg output
 - [ ] Upgrade to the latest rdkafka / arrow major versions

@@ -3,18 +3,35 @@
 //!
 //! For s3://, credentials and region come from the standard AWS environment
 //! (AWS_REGION, ECS task role / EC2 instance profile, or AWS_ACCESS_KEY_ID etc. for local tests).
+//!
+//! A non-zero `upload_delay` wraps the store so every upload first sleeps that long: a deliberately
+//! slow store, to trigger backpressure in tests and demos. Never set it in production.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use object_store::aws::AmazonS3Builder;
 use object_store::local::LocalFileSystem;
 use object_store::memory::InMemory;
 use object_store::path::Path;
+use object_store::throttle::{ThrottleConfig, ThrottledStore};
 use object_store::ObjectStore;
 use url::Url;
 
-pub fn open(url: &str) -> Result<(Arc<dyn ObjectStore>, Path)> {
+pub fn open(url: &str, upload_delay: Duration) -> Result<(Arc<dyn ObjectStore>, Path)> {
+    let (store, prefix) = open_plain(url)?;
+    if upload_delay.is_zero() {
+        return Ok((store, prefix));
+    }
+    let slow = ThrottleConfig {
+        wait_put_per_call: upload_delay,
+        ..ThrottleConfig::default()
+    };
+    Ok((Arc::new(ThrottledStore::new(store, slow)), prefix))
+}
+
+fn open_plain(url: &str) -> Result<(Arc<dyn ObjectStore>, Path)> {
     let u = Url::parse(url).with_context(|| format!("invalid OUTPUT_URL '{url}'"))?;
     match u.scheme() {
         "s3" => {
