@@ -61,7 +61,8 @@ jobs:
     name: Deploy to AWS
     needs: [rust, infra]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
+    # ARM runner: cdk deploy builds the Graviton (ARM64) image natively, with no QEMU emulation.
+    runs-on: ubuntu-24.04-arm
     # The AWS role trusts only jobs in this environment, and the environment only allows main.
     environment: production
     permissions:

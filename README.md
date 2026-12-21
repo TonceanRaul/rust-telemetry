@@ -160,7 +160,7 @@ Cost-driven trade-offs, chosen on purpose:
 
 - **No NAT gateway** (about $35/month by itself). Tasks get public IPs only to pull images; security groups block all inbound traffic.
 - **Kafka on Fargate instead of MSK** (MSK needs at least 2 brokers, about $75+/month). Kafka's storage is ephemeral, so a restart empties the topic. That's acceptable here because the lake in S3 is the durable copy. MSK or a stateful broker on EBS would be the production choice.
-- **x86 instead of Graviton (ARM).** Cross-compiling librdkafka for ARM on a Windows PC means emulation; ARM images built in CI are the planned upgrade, at about 20% lower Fargate cost.
+- **Graviton (ARM64) everywhere.** All four tasks run on ARM, about 20% cheaper per vCPU-hour than x86 on Fargate. The image is built natively on GitHub's ARM runner (`ubuntu-24.04-arm`), because building it on an x86 PC means QEMU emulation and a much slower librdkafka compile. Deploy through CI; a local `cdk deploy` still works but is slow.
 
 ```powershell
 cd infra; npm ci
@@ -225,7 +225,7 @@ browser ◀─ CloudFront (+ S3 site) ◀────── API Gateway (VPC lin
 - [x] **CI/CD**: GitHub Actions with fmt, clippy, tests, cdk-nag and OIDC deploys (no stored keys)
 - [x] **Web app**: live map (second consumer group) and lake history (Athena), on CloudFront
 - [ ] Kafka on AWS (MSK Serverless with IAM auth, or self-managed on EC2 to save cost)
-- [ ] ARM64 (Graviton) images built natively in CI, about 20% cheaper on Fargate
+- [x] **Graviton**: ARM64 images built natively in CI, about 20% cheaper on Fargate
 - [ ] Integration tests with Testcontainers (real Kafka); a backpressure demo with a throttled store
 - [ ] Compaction job for small files; optional Apache Iceberg output
 - [ ] Upgrade to the latest rdkafka / arrow major versions

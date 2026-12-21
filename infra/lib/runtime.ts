@@ -81,14 +81,14 @@ export class Runtime extends Construct {
     // One image for both Rust binaries, built from the repo's Dockerfile and pushed to ECR by CDK.
     const appImage = ecs.ContainerImage.fromAsset(props.appSourceDir, {
       file: 'Dockerfile',
-      platform: Platform.LINUX_AMD64,
+      platform: Platform.LINUX_ARM64, // Graviton: built natively on an ARM CI runner (see .github/workflows/ci.yml)
     });
 
     // ---------- Kafka (single KRaft broker) ----------
     const kafkaTask = new ecs.FargateTaskDefinition(this, 'KafkaTask', {
       cpu: 512,
       memoryLimitMiB: 2048,
-      runtimePlatform: { cpuArchitecture: ecs.CpuArchitecture.X86_64, operatingSystemFamily: ecs.OperatingSystemFamily.LINUX },
+      runtimePlatform: { cpuArchitecture: ecs.CpuArchitecture.ARM64, operatingSystemFamily: ecs.OperatingSystemFamily.LINUX },
     });
     const kafkaImage = ecs.ContainerImage.fromRegistry('confluentinc/cp-kafka:7.6.1');
     const kafkaLogs = logGroup('Kafka');
@@ -160,7 +160,7 @@ export class Runtime extends Construct {
       cpu: 512,
       memoryLimitMiB: 1024,
       taskRole: props.sinkRole, // the only AWS permission it has: PutObject on the lake prefixes
-      runtimePlatform: { cpuArchitecture: ecs.CpuArchitecture.X86_64, operatingSystemFamily: ecs.OperatingSystemFamily.LINUX },
+      runtimePlatform: { cpuArchitecture: ecs.CpuArchitecture.ARM64, operatingSystemFamily: ecs.OperatingSystemFamily.LINUX },
     });
     sinkTask.addContainer('sink', {
       image: appImage,
@@ -197,7 +197,7 @@ export class Runtime extends Construct {
     const simTask = new ecs.FargateTaskDefinition(this, 'SimulatorTask', {
       cpu: 256,
       memoryLimitMiB: 512,
-      runtimePlatform: { cpuArchitecture: ecs.CpuArchitecture.X86_64, operatingSystemFamily: ecs.OperatingSystemFamily.LINUX },
+      runtimePlatform: { cpuArchitecture: ecs.CpuArchitecture.ARM64, operatingSystemFamily: ecs.OperatingSystemFamily.LINUX },
     });
     simTask.addContainer('simulator', {
       image: appImage,
@@ -229,7 +229,7 @@ export class Runtime extends Construct {
     const liveTask = new ecs.FargateTaskDefinition(this, 'LiveApiTask', {
       cpu: 256,
       memoryLimitMiB: 512,
-      runtimePlatform: { cpuArchitecture: ecs.CpuArchitecture.X86_64, operatingSystemFamily: ecs.OperatingSystemFamily.LINUX },
+      runtimePlatform: { cpuArchitecture: ecs.CpuArchitecture.ARM64, operatingSystemFamily: ecs.OperatingSystemFamily.LINUX },
     });
     liveTask.addContainer('live-api', {
       image: appImage,
