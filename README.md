@@ -42,6 +42,7 @@ flowchart LR
 - **Crash test.** The sink was `SIGKILL`ed mid-stream and restarted. It then re-read about 33k uncommitted records and caught up in roughly 4 s. **Every one of 129,419 offsets** across all 6 partitions is present in storage **exactly once** (no gaps, no overlaps).
 - **Faults are routed, not dropped.** Malformed events land in `errors/` and late events land in earlier hour partitions. The simulator's intentional duplicates are visible (`count(*)` vs `count(distinct event_id)`) and can be removed with `event_id`.
 - **Backpressure (automated, runs in CI).** A real Kafka broker in Docker (Testcontainers), the real `sink` binary, and a store that delays every upload by 400 ms. With a 3,000-record backlog the sink pauses and resumes, never exceeds 2 uploads in flight or 2 waiting batches, writes 30 files whose offset ranges tile every partition with no gaps or overlaps, and commits every offset. Run it locally with `cargo test -p sink --test backpressure -- --ignored` (needs Docker).
+- **Replay in AWS.** `fleet.ps1 replay` re-processed a 5-minute window (150,722 offsets) on ECS into `replays/demo-1/`: 150,401 rows plus 321 rejected messages. Saved query 09 then matched it against the live lake on partition + offset + event id: **150,401 = 150,401, with 0 rows only in the replay and 0 only in the live lake**.
 - **Replay.** One minute of history (57,777 offsets) was re-processed into `replays/demo-1min/`: 57,657 valid rows and 120 errors, which accounts for every offset.
 
 ## Run it locally
