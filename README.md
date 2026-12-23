@@ -262,4 +262,4 @@ browser ◀─ CloudFront (+ S3 site) ◀────── API Gateway (VPC lin
 - [x] **Graviton**: ARM64 images built natively in CI, about 20% cheaper on Fargate
 - [x] **Backpressure, proven**: integration test with Testcontainers (real Kafka) and a throttled store, in CI
 - [ ] Compaction job for small files; optional Apache Iceberg output
-- [ ] Upgrade to the latest rdkafka / arrow major versions
+- [x] **Dependencies**: rdkafka 0.40, arrow/parquet 60, object_store 0.14

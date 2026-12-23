@@ -318,7 +318,7 @@ async fn replay(a: ReplayArgs) -> Result<()> {
     let from_ms = parse_time(&a.from)?;
     let to_ms = a.to.as_deref().map(parse_time).transpose()?;
     let (store, base) = c.open_store()?;
-    let prefix = base.child("replays").child(id.as_str());
+    let prefix = base.join("replays").join(id.as_str());
     let parts = SharedPartitions::default();
     let paused = Arc::new(AtomicBool::new(false));
     let consumer: Arc<KafkaConsumer> = Arc::new(

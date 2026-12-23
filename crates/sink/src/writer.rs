@@ -20,7 +20,7 @@ use arrow_array::{
 use arrow_schema::{DataType, Field, Schema, SchemaRef, TimeUnit};
 use chrono::{DateTime, Utc};
 use metrics::counter;
-use object_store::{path::Path, ObjectStore, PutPayload};
+use object_store::{path::Path, ObjectStore, ObjectStoreExt, PutPayload};
 use parquet::arrow::ArrowWriter;
 use parquet::basic::{Compression, ZstdLevel};
 use parquet::file::properties::WriterProperties;
@@ -109,10 +109,11 @@ pub fn encode(prefix: &Path, source: &str, b: &SealedBatch, ingest_ms: i64) -> R
         let batch = to_record_batch(&rows, b.partition, ingest_ms)?;
         out.push(Object {
             path: prefix
-                .child("vehicles")
-                .child(format!("dt={day}"))
-                .child(format!("hour={hour}"))
-                .child(format!("{stem}.parquet")),
+                .clone()
+                .join("vehicles")
+                .join(format!("dt={day}"))
+                .join(format!("hour={hour}"))
+                .join(format!("{stem}.parquet")),
             bytes: to_parquet(&batch)?,
         });
     }
@@ -136,9 +137,10 @@ pub fn encode(prefix: &Path, source: &str, b: &SealedBatch, ingest_ms: i64) -> R
     for (day, bytes) in errors_by_day {
         out.push(Object {
             path: prefix
-                .child("errors")
-                .child(format!("dt={day}"))
-                .child(format!("{stem}.jsonl")),
+                .clone()
+                .join("errors")
+                .join(format!("dt={day}"))
+                .join(format!("{stem}.jsonl")),
             bytes,
         });
     }

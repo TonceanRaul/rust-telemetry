@@ -15,10 +15,10 @@ serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-arrow-array = "56"
-arrow-schema = "56"
-parquet = { version = "56", default-features = false, features = ["arrow", "zstd"] }
-object_store = { version = "0.12", features = ["aws"] }
+arrow-array = "60"
+arrow-schema = "60"
+parquet = { version = "60", default-features = false, features = ["arrow", "zstd"] }
+object_store = { version = "0.14", features = ["aws"] }
 url = "2"
 metrics = "0.24"
 axum = "0.8" # demo control API (control.rs)
