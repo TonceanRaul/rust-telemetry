@@ -6,6 +6,7 @@
   "license": "MIT",
   "scripts": {
     "build": "tsc --noEmit",
+    "test": "node --test \"test/*.test.mjs\"",
     "synth": "cdk synth",
     "diff": "cdk diff",
     "deploy": "cdk deploy",

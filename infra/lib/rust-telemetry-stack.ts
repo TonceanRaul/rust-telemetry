@@ -3,6 +3,7 @@ import { CfnOutput, Stack, StackProps } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import { Analytics } from './analytics';
 import { Catalog } from './catalog';
+import { Compaction } from './compaction';
 import { Lake } from './lake';
 import { Monitoring } from './monitoring';
 import { APP_SOURCE_DIR, Runtime } from './runtime';
@@ -27,6 +28,7 @@ export interface RustTelemetryStackProps extends StackProps {
  *   SinkIdentity  IAM role the sink runs as: PutObject on three prefixes, nothing else
  *   Runtime       VPC + ECS Fargate: Kafka, simulator, sink (desiredCount 0; deploy/fleet.ps1 up/down)
  *   Monitoring    CloudWatch dashboard, lag + upload-retry alarms, SNS e-mail (address read from SSM)
+ *   Compaction    Hourly Lambda + Athena: small raw files -> Iceberg table vehicles_compacted
  *   Web           Fleet Live web app: CloudFront + S3, API Gateway (VPC link to live-api, Lambda + Athena)
  */
 export class RustTelemetryStack extends Stack {
@@ -59,6 +61,12 @@ export class RustTelemetryStack extends Stack {
       cluster: runtime.cluster,
       sinkLogGroup: runtime.sinkLogGroup,
       alarmEmailParameter: '/rust-telemetry/alarm-email',
+    });
+
+    new Compaction(this, 'Compaction', {
+      bucket: lake.bucket,
+      athenaWorkgroup: analytics.workgroupName,
+      alarmAction: monitoring.notify,
     });
 
     const web = new Web(this, 'Web', {

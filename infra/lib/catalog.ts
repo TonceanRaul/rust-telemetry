@@ -41,6 +41,9 @@ const ERROR_COLUMNS: Column[] = [
   { name: 'ingest_time_ms', type: 'bigint' },
 ];
 
+/** Hive type names that Iceberg spells differently. */
+const ICEBERG_TYPES: Record<string, string> = { bigint: 'long' };
+
 /** Partition projection: Athena derives partitions from these rules, so no crawler is needed. */
 const dayProjection = {
   'projection.enabled': 'true',
@@ -51,9 +54,11 @@ const dayProjection = {
   'projection.dt.interval.unit': 'DAYS',
 };
 
-/** Glue Data Catalog: database "telemetry" with the tables "vehicles", "errors" and "replays". */
+/** Glue Data Catalog: database "telemetry" with the tables "vehicles", "errors", "replays" and "vehicles_compacted". */
 export class Catalog extends Construct {
   public static readonly DATABASE = 'telemetry';
+  public static readonly COMPACTED_TABLE = 'vehicles_compacted';
+  public static readonly COMPACTED_PREFIX = 'compacted/vehicles/';
 
   constructor(scope: Construct, id: string, props: CatalogProps) {
     super(scope, id);
@@ -155,9 +160,44 @@ export class Catalog extends Construct {
       },
     });
 
+    // Written by the compaction job (compaction.ts): the same readings, one row per event, in a few
+    // large files per hour. Iceberg tracks the exact file list, so commits are atomic. It keeps the dt
+    // and hour columns of `vehicles`, so the same queries work on both tables.
+    const compactedColumns = [
+      ...VEHICLE_COLUMNS,
+      { name: 'source', type: 'string' }, // which sink wrote the raw file (ecs, local, ...)
+      { name: 'compacted_at', type: 'timestamp' },
+      { name: 'dt', type: 'string' },
+      { name: 'hour', type: 'string' },
+    ].map((c, i) => ({ id: i + 1, name: c.name, type: ICEBERG_TYPES[c.type ?? ''] ?? c.type ?? '', required: false }));
+    const compacted = new glue.CfnTable(this, 'VehiclesCompactedTable', {
+      catalogId,
+      databaseName: Catalog.DATABASE,
+      name: Catalog.COMPACTED_TABLE,
+      openTableFormatInput: {
+        icebergInput: {
+          metadataOperation: 'CREATE',
+          version: '2',
+          icebergTableInput: {
+            location: `${root}/${Catalog.COMPACTED_PREFIX}`.replace(/\/$/, ''),
+            schema: { type: 'struct', fields: compactedColumns },
+            partitionSpec: {
+              fields: ['dt', 'hour'].map((name) => ({
+                name,
+                sourceId: compactedColumns.find((c) => c.name === name)!.id,
+                transform: 'identity',
+              })),
+            },
+            properties: { 'write.format.default': 'parquet', 'write.parquet.compression-codec': 'zstd' },
+          },
+        },
+      },
+    });
+
     // Tables reference the database by name only, so tell CloudFormation the creation order.
     vehicles.addResourceDependency(db);
     errors.addResourceDependency(db);
     replays.addResourceDependency(db);
+    compacted.addResourceDependency(db);
   }
 }

@@ -112,3 +112,21 @@ SELECT
     WHERE l.o IS NULL) AS only_in_replay,
   (SELECT count(*) FROM l LEFT JOIN r ON r.p = l.p AND r.o = l.o AND r.event_id = l.event_id
     WHERE r.o IS NULL) AS only_in_live;
+
+-- 10) Compaction check: raw lake vs Iceberg table, per hour. Expect missing = 0 for every hour.
+--     (raw_rows is higher than raw_events: at-least-once duplicates, which compaction removes.)
+WITH raw AS (
+  SELECT dt, hour, count(*) AS raw_rows, count(DISTINCT event_id) AS raw_events, count(DISTINCT "$path") AS raw_files
+  FROM telemetry.vehicles
+  WHERE dt >= cast(current_date - interval '1' day AS varchar)
+  GROUP BY dt, hour
+),
+compacted AS (
+  SELECT dt, hour, count(*) AS rows, count(DISTINCT "$path") AS files
+  FROM telemetry.vehicles_compacted
+  WHERE dt >= cast(current_date - interval '1' day AS varchar)
+  GROUP BY dt, hour
+)
+SELECT c.dt, c.hour, r.raw_files, c.files, r.raw_rows, r.raw_events, c.rows, r.raw_events - c.rows AS missing
+FROM compacted c JOIN raw r ON r.dt = c.dt AND r.hour = c.hour
+ORDER BY c.dt, c.hour;

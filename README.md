@@ -153,6 +153,7 @@ The AWS side is a CDK app in [infra/](infra/) (TypeScript, checked by **cdk-nag*
 | [SinkIdentity](infra/lib/sink-identity.ts) | Role `rt-sink`: **`s3:PutObject` on three prefixes only** (no read, list or delete). Trusted by one human role ARN and by ECS tasks of this account only (confused-deputy conditions); sessions last at most 1 hour |
 | [Runtime](infra/lib/runtime.ts) | VPC (2 AZs, public subnets, **no NAT gateway**, free S3 gateway endpoint), an ECS Fargate cluster and 3 services: **Kafka** (single KRaft broker, private DNS `kafka.telemetry.internal` via Cloud Map, plus a topic-init container), **simulator**, and **sink** (task role `rt-sink`). Kafka accepts connections only from the sink and simulator security groups; nothing accepts inbound internet traffic. Logs are kept 7 days |
 | [Monitoring](infra/lib/monitoring.ts) | CloudWatch **dashboard** (throughput, lag, S3 output, errors, ECS CPU/memory, alarm status, recent sink warnings) and **alarms** on consumer lag and S3 upload retries, notifying by e-mail through SNS. The address lives in SSM Parameter Store and is resolved at deploy time, so it is not in the repo or the template |
+| [Compaction](infra/lib/compaction.ts) | Hourly EventBridge rule → Lambda → Athena `MERGE` into the **Iceberg** table `vehicles_compacted`. Reads the raw files, never deletes them. Alarm after two failed hours |
 | [Web](infra/lib/web.ts) | **Fleet Live**: CloudFront in front of a private S3 bucket (Origin Access Control) and an HTTP API. `/api/*` goes through a **VPC link + Cloud Map** to the `live-api` Fargate task (no load balancer, so $0 idle); `/api/history/*` goes to a Lambda that runs **fixed** Athena queries (no SQL from the browser). Stage throttling, API access logs, CSP and security headers; CloudFront caches live data 1 s and history 5 min |
 | [CiStack](infra/lib/ci-stack.ts) | Separate stack, deployed by hand: GitHub **OIDC provider** and the deploy role. The role trusts only jobs in this repo's `production` environment, and can only assume the CDK bootstrap roles |
 
@@ -251,6 +252,21 @@ browser ◀─ CloudFront (+ S3 site) ◀────── API Gateway (VPC lin
   History tab keeps working from S3.
 - Local development: `cd web; $env:API_ORIGIN="<SiteUrl>"; npm run dev` (proxies `/api` to AWS).
 
+### Compaction (Iceberg)
+
+The sink favours freshness: 6 partitions sealed about every 60 s make roughly 1,400 files of 80 KB per
+hour, and Athena spends most of a query opening them. Once an hour, a [Lambda](infra/lambda/compaction/index.mjs)
+merges each finished hour into `telemetry.vehicles_compacted`, as one or two files of about 100 MB.
+
+- **When:** 4 hours after the hour ends, because readings can arrive about 3 hours late. Hours from the
+  last 24 h are checked again for files that came even later.
+- **Exactly one row per event:** `MERGE` matches on `event_id`, so a re-run adds nothing and the
+  duplicates of at-least-once delivery disappear.
+- **Atomic:** Iceberg readers see an hour before or after a commit, never a half-written one.
+- **Verified every time:** the job compares distinct events in the raw hour with the rows in the table and
+  fails (alarm by e-mail) on any difference. Saved query **10 Compaction check** shows the same per hour.
+- **Raw files stay.** The job's role cannot delete anything.
+
 ## Roadmap
 
 - [x] **AWS data lake**: S3, Glue, Athena and a least-privilege sink role, all in CDK with cdk-nag
@@ -261,5 +277,5 @@ browser ◀─ CloudFront (+ S3 site) ◀────── API Gateway (VPC lin
 - [ ] Kafka on AWS (MSK Serverless with IAM auth, or self-managed on EC2 to save cost)
 - [x] **Graviton**: ARM64 images built natively in CI, about 20% cheaper on Fargate
 - [x] **Backpressure, proven**: integration test with Testcontainers (real Kafka) and a throttled store, in CI
-- [ ] Compaction job for small files; optional Apache Iceberg output
+- [x] **Compaction**: hourly job merges the small files into an Apache Iceberg table
 - [x] **Dependencies**: rdkafka 0.40, arrow/parquet 60, object_store 0.14

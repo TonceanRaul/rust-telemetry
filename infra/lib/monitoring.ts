@@ -34,6 +34,8 @@ const LAG_THRESHOLD = 100_000;
  */
 export class Monitoring extends Construct {
   public readonly dashboard: cw.Dashboard;
+  /** Sends an alarm to the e-mail topic. */
+  public readonly notify: cw.IAlarmAction;
 
   constructor(scope: Construct, id: string, props: MonitoringProps) {
     super(scope, id);
@@ -67,6 +69,7 @@ export class Monitoring extends Construct {
       new subs.EmailSubscription(ssm.StringParameter.valueForStringParameter(this, props.alarmEmailParameter)),
     );
     const notify = new cwActions.SnsAction(topic);
+    this.notify = notify;
 
     // ---------- Alarms ----------
     const lagAlarm = new cw.Alarm(this, 'LagAlarm', {

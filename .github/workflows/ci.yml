@@ -57,6 +57,7 @@ jobs:
         run: npm ci && npm run build
       - run: npm ci
       - run: npx tsc --noEmit
+      - run: npm test
       # No AWS credentials here (pull requests must not get any): synth with a placeholder account.
       # cdk-nag runs during synth and fails the job on any unacknowledged finding.
       - run: npx cdk synth --quiet -c account=111111111111
